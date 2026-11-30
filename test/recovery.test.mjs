@@ -16,12 +16,12 @@ test('plain addressed bot notice is processed once, may be silent, and cannot cr
 test('history resolves bot identity through same-app platform record, not a name or app-id guess',async()=>{
  const f=new Feishu(cfg),s=new Store(':memory:'),svc=new Service(s,{},cfg);
  const m={message_id:'history',root_id:'root',chat_id:cfg.chatId,msg_type:'text',sender:{id:'cli_peer',id_type:'app_id',sender_type:'app'},mentions:[{key:'@_user_1',id:cfg.botId}],body:{content:'{"text":"@_user_1 Check dependencies"}'}};
- f.client={im:{message:{list:async()=>({code:0,data:{items:[structuredClone(m)]}})}},request:async()=>({code:0,data:{items:[{message_id:'history',sender:{id:'cli_peer',open_bot_id:'ou_peer'}}]}})};
+ f.client={im:{message:{list:async()=>({code:0,data:{items:[structuredClone(m)]}}),get:async()=>({code:0,data:{items:[{...m,sender:{...m.sender,open_bot_id:'ou_peer'}}]}})}}};
  const batch=await f.replay(cfg.chatId,'chat',1),e=f.fromHistory(batch.items[0],null);assert.equal(e.sender,'ou_peer');assert.ok(svc.receive(e).queued);
  assert.equal(svc.receive({...e,id:'self',sender:cfg.botId}).ignored,'self-or-unknown');
  assert.equal(svc.receive({...e,id:'unresolved',sender:'cli_peer'}).ignored,'unresolved-platform-sender');
- f.client.request=async()=>({code:0,data:{items:[{message_id:'history',sender:{id:'cli_wrong',open_bot_id:'ou_peer'}}]}});
- const bad=await f.replay(cfg.chatId,'chat',1);assert.equal(f.fromHistory(bad.items[0],null).sender,'cli_peer');s.close();
+ f.client.im.message.get=async()=>({code:0,data:{items:[{...m,sender:{id:'cli_wrong',open_bot_id:'ou_peer'}}]}});
+ await assert.rejects(f.replay(cfg.chatId,'chat',1),/身份校验失败/);s.close();
 });
 test('offline new topic discovered from group root replays replies and survives restart without duplicates',async()=>{
  const s=new Store(':memory:');let online=false;const calls=[];
@@ -44,8 +44,11 @@ test('hung WebSocket startup cannot block periodic replay or jobs; shutdown stop
  try{await new Promise(r=>setTimeout(r,40));assert.ok(ticks>=2);assert.ok(replays>=2);}finally{stop();}
  const before=[ticks,replays];await new Promise(r=>setTimeout(r,20));assert.deepEqual([ticks,replays],before);
 });
-test('history batch enrichment encodes repeated message_ids, never comma joined',async()=>{
+test('history requests canonical sender identities and raw cards without batch identity lookups',async()=>{
  const f=new Feishu(cfg);
- f.client={im:{message:{list:async()=>({code:0,data:{items:['m1','m2'].map(message_id=>({message_id,sender:{id:'cli_peer',id_type:'app_id',sender_type:'app'}}))}})}},request:async({url,params})=>{assert.equal(params,undefined);const q=new URL(url,'https://example.test').searchParams;assert.deepEqual(q.getAll('message_ids'),['m1','m2']);return {code:0,data:{items:['m1','m2'].map(message_id=>({message_id,sender:{id:'cli_peer',open_bot_id:'ou_peer'}}))}};}};
+ f.client={im:{message:{list:async({params})=>{
+  assert.equal(params.with_sender_name,true);assert.equal(params.card_msg_content_type,'user_card_content');
+  return {code:0,data:{items:['m1','m2'].map(message_id=>({message_id,sender:{id:'cli_peer',id_type:'app_id',sender_type:'app',open_bot_id:'ou_peer'}}))}};
+ },get:async()=>{throw Error('Canonical identity already supplied');}}}};
  const r=await f.replay('chat','chat',1);assert.ok(r.items.every(m=>m.sender.open_bot_id==='ou_peer'));
 });

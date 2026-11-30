@@ -7,10 +7,22 @@ import {homedir} from 'node:os';
 import {Store} from './lib/store.mjs';
 import {home,readConfig,safeProject,saveConfig} from './lib/config.mjs';
 import {startTaskApi} from './lib/local-api.mjs';
+import {GroupRegistry,databasePath,validChat} from './lib/group-registry.mjs';
+import {codexEnvironment,codexConfigArgs} from './lib/codex-environment.mjs';
 
 const here=dirname(fileURLToPath(import.meta.url));
 const [cmd,...args]=process.argv.slice(2);
 const db=(options)=>new Store(join(home(),'state.sqlite'),options);
+function groupCommand(config) {
+  if(args.includes('--private')){
+    if(!config.privateChatId)throw Error('尚未收到安装者的普通私聊消息');
+    return {config:{...config,chatId:config.privateChatId,chatType:'p2p'},store:new Store(join(home(),'private','state.sqlite')),operation:args[0]};
+  }
+  if(!config.chatIds)return {config,store:db(),operation:args[0]};
+  const index=args.indexOf('--chat'),chat=index===-1?config.chatId:args[index+1];
+  if(!validChat(chat)||new GroupRegistry(home(),config).get(chat)?.status!=='active')throw Error('请用 --chat 指定已启用的群');
+  return {config:{...config,chatId:chat},store:new Store(databasePath(home(),config.chatId,chat)),operation:args[0]};
+}
 async function stdin(){let s='';for await(const c of process.stdin){s+=c;if(s.length>65536)throw Error('输入过大');}return JSON.parse(s);}
 function lock(){
   mkdirSync(home(),{recursive:true,mode:0o700});const p=join(home(),'service.lock');
@@ -56,24 +68,59 @@ async function main(){
     for(const runtime of ['codex','claude']){
       const bin=c[runtime+'Bin']||runtime;
       const installed=spawnSync(bin,['--version'],{encoding:'utf8',timeout:10000}).status===0;
-      const authenticated=installed && spawnSync(bin,runtime==='codex'?['login','status']:['auth','status'],{encoding:'utf8',timeout:15000}).status===0;
+      const authenticated=installed && spawnSync(bin,runtime==='codex'?[...codexConfigArgs(c),'login','status']:['auth','status'],{encoding:'utf8',timeout:15000,...(runtime==='codex'?{env:codexEnvironment(c)}:{})}).status===0;
       checks[runtime]={installed,authenticated};
     }
-    if(c.runtime==='codex')checks.bridge=await (await import('./lib/codex-bridge.mjs')).bridgeDoctor(c);
+    if(c.runtime==='codex'){
+      checks.bridge=await (await import('./lib/codex-bridge.mjs')).bridgeDoctor(c);
+      checks.bridge.isolatedState=!!c.codexHome;
+    }
     try{
       const {Feishu}=await import('./lib/feishu.mjs');const f=new Feishu(c);
       const bot=await Feishu.discover(c.appId,c.appSecret);
-      const roster=await f.bots(c.chatId);await f.history(c.chatId,{limit:1});
-      checks.feishu={ready:bot.botId===c.botId&&roster.some(b=>b.bot_id===c.botId),identityMatched:bot.botId===c.botId,memberDirectory:true,historyReadable:true,eventDeliveryVerified:false};
-      try{const announcement=await f.announcement(c.chatId);checks.announcement={ready:true,revision:announcement.revision,characters:announcement.text.length,source:announcement.source};}
-      catch(e){checks.announcement={ready:false,error:e.message};}
+      const identityMatched=bot.botId===c.botId;
+      const groups=c.chatIds?new GroupRegistry(home(),c).entries().filter(([,v])=>v.status==='active').map(([id])=>id):[c.chatId];
+      checks.groups=[];
+      for(const chat of groups){
+        const roster=await f.bots(chat);
+        await f.history(chat,{limit:1});
+        const s=new Store(databasePath(home(),c.chatId,chat),{readOnly:true});
+        try{
+          checks.groups.push({chat,ready:roster.some(b=>b.bot_id===c.botId),historyReadable:true,
+            uncertain:s.one("SELECT COUNT(*) n FROM jobs WHERE state='uncertain'").n,
+            failedDeliveries:s.one("SELECT COUNT(*) n FROM outbox WHERE state='failed'").n,
+            reactionErrors:s.one("SELECT name FROM sqlite_master WHERE type='table' AND name='job_reactions'")
+              ?s.one("SELECT COUNT(*) n FROM job_reactions WHERE error IS NOT NULL AND settled=0").n:null,
+            messageGap:!!s.one("SELECT value FROM meta WHERE key='sync:error'")});
+        }finally{s.close();}
+      }
+      checks.feishu={ready:identityMatched&&groups.length>0&&checks.groups.every(group=>group.ready),identityMatched,
+        memberDirectory:true,historyReadable:true,eventDeliveryVerified:false};
+      checks.privateInbox={enabled:!!c.chatIds,ownerOnly:true,bound:!!c.privateChatId,eventDeliveryVerified:false};
+      if(c.privateChatId){
+        try{
+          await f.history(c.privateChatId,{limit:1});
+          const s=new Store(join(home(),'private','state.sqlite'),{readOnly:true});
+          try{
+            Object.assign(checks.privateInbox,{historyReadable:true,
+              uncertain:s.one("SELECT COUNT(*) n FROM jobs WHERE state='uncertain'").n,
+              failedDeliveries:s.one("SELECT COUNT(*) n FROM outbox WHERE state='failed'").n,
+              reactionErrors:s.one("SELECT name FROM sqlite_master WHERE type='table' AND name='job_reactions'")
+                ?s.one("SELECT COUNT(*) n FROM job_reactions WHERE error IS NOT NULL AND settled=0").n:null,
+              messageGap:!!s.one("SELECT value FROM meta WHERE key='sync:error'")});
+          }finally{s.close();}
+        }catch{Object.assign(checks.privateInbox,{historyReadable:false,error:'私聊补收或独立存储不可用'});}
+      }
+      try{
+        const announcements=await Promise.all(groups.map(chat=>f.announcement(chat)));
+        checks.announcement={ready:groups.length>0,groups:announcements.length};
+      }catch{checks.announcement={ready:false,error:'请核对已启用群的公告读取权限'};}
     }catch{checks.feishu={ready:false,error:'请核对机器人身份、入群状态、群成员与历史读取权限；凭据未输出'};}
-    const s=db({readOnly:true});checks.uncertain=s.one("SELECT COUNT(*) n FROM jobs WHERE state='uncertain'").n;checks.failedDeliveries=s.one("SELECT COUNT(*) n FROM outbox WHERE state='failed'").n;checks.messageGap=s.one("SELECT value FROM meta WHERE key='sync:error'")?.value||null;s.close();
-    console.log(JSON.stringify(checks,null,2));if(!checks[c.runtime].authenticated || !checks.feishu.ready || checks.announcement?.ready===false || (c.runtime==='codex'&&!checks.bridge.ready))process.exitCode=1;return;
+    console.log(JSON.stringify(checks,null,2));if(!checks[c.runtime].authenticated || !checks.feishu.ready || checks.announcement?.ready===false || checks.privateInbox?.historyReadable===false || (c.runtime==='codex'&&!checks.bridge.ready))process.exitCode=1;return;
   }
   if(cmd==='install-service'){readConfig();installService();return;}
   if(cmd==='task'){
-    const c=readConfig(),s=db();try {
+    const {config:c,store:s}=groupCommand(readConfig());try {
       if(args[0]==='new'){
         const input=await stdin();const task=s.createTask({title:input.title,project:safeProject(c,input.project||c.project),runtime:c.runtime,owner:c.owner});
         s.queue(task.id,'execute',{request:input.request||input.title});console.log(JSON.stringify(task));
@@ -82,7 +129,7 @@ async function main(){
     }finally{s.close();}return;
   }
   if(cmd==='topic'){
-    const c=readConfig(),s=db();
+    const {config:c,store:s}=groupCommand(readConfig());
     try{
       const {Conversations}=await import('./lib/conversations.mjs'),topics=new Conversations(s,c);
       if(args[0]==='start')console.log(JSON.stringify(topics.localStart(await stdin())));
@@ -93,8 +140,21 @@ async function main(){
     }finally{s.close();}return;
   }
   if(cmd==='start'){
-    const c=readConfig(),unlock=lock(),s=db();
-    const {Feishu}=await import('./lib/feishu.mjs'),{Service}=await import('./lib/service.mjs');
+    const c=readConfig(),unlock=lock();
+    const {Feishu}=await import('./lib/feishu.mjs');
+    if(c.chatIds){
+      const {GroupRouter}=await import('./lib/group-router.mjs');
+      const router=new GroupRouter({config:c,root:home(),transport:new Feishu(c),saveConfig,
+        onError:name=>console.error(`后台 ${name} 未完成；请检查本机诊断。`)});
+      let stopping=false;
+      const stop=async()=>{if(stopping)return;stopping=true;await router.stop();unlock();process.exit(0);};
+      process.on('SIGINT',stop);process.on('SIGTERM',stop);
+      await router.start();
+      if(!stopping)console.log('Baymax 多群协作调度已启动。');
+      return;
+    }
+    const s=db();
+    const {Service}=await import('./lib/service.mjs');
     const f=new Feishu(c),service=new Service(s,f,c);service.persistConfig=saveConfig;service.api=await startTaskApi(s,c);
     service.confirmations.interruptNative();const recovered=s.recover();if(recovered)console.log(`有 ${recovered} 个中断运行需要核对，未自动重试。`);
     const {startBackground}=await import('./lib/background.mjs');

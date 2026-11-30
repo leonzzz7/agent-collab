@@ -43,6 +43,7 @@ const m=JSON.parse(line),send=x=>console.log(JSON.stringify(x));
 if(m.method==='initialize')send({id:m.id,result:{}});
 if(['thread/start','thread/resume'].includes(m.method)){
  if(m.params.sandbox!=='danger-full-access'||m.params.approvalPolicy!=='on-request'||!m.params.developerInstructions.includes('已移除旧版'))process.exit(7);
+ if(m.params.developerInstructions.includes('大白式的语气')!==(process.env.TEST_BAYMAX_TONE==='yes'))process.exit(10);
  if(m.method==='thread/resume'&&m.params.threadId!=='original-thread')process.exit(8);
  send({id:m.id,result:{thread:{id:'original-thread'}}});
 }
@@ -54,8 +55,13 @@ if(m.method==='turn/start'){
 }
 }));`,{mode:0o755});
   for(const session of [undefined,'original-thread']){
-   const result=await runConversation({runtime:'codex',project:dir,session},'conversation','Continue authorized work',{config:{codexBin:bin,executionMode:'owner-autonomy',timeoutMs:5000}});
-   assert.equal(result.session,'original-thread');assert.equal(result.completed,true);assert.deepEqual(JSON.parse(result.text),{reply:'Completed',next:null});assert.deepEqual(result.clientRequests,[]);
+   for(const replyTone of ['default','baymax']){
+    const result=await runConversation({runtime:'codex',project:dir,session},'conversation','Continue authorized work',{
+      config:{codexBin:bin,executionMode:'owner-autonomy',replyTone,timeoutMs:5000},
+      env:{TEST_BAYMAX_TONE:replyTone==='baymax'?'yes':'no'}
+    });
+    assert.equal(result.session,'original-thread');assert.equal(result.completed,true);assert.deepEqual(JSON.parse(result.text),{reply:'Completed',next:null});assert.deepEqual(result.clientRequests,[]);
+   }
   }
  } finally{rmSync(dir,{recursive:true,force:true});}
 });

@@ -44,3 +44,11 @@ Keep distinct projects in separate topics; multiple related questions can share 
 ## Current limits
 
 The core has maintainer-owned real two-bot / local-Codex evidence; this is not multi-machine user acceptance. Rich-text and image inputs have maintainer-local Feishu/Codex evidence. Inspect the per-image status: attached means bytes were supplied, not that a visual interpretation is correct. Failed, timed-out or over-limit images are explicitly unavailable. Claude, non-image attachments and automatic artifact publishing are not accepted. Existing terminal windows are not automatically attached; a task handoff creates another managed session and must include its context. Do not promise cross-machine execution from a local path.
+
+## 多群协作（本机多群版本）
+
+一个机器人、一条长连接。启用的群各自保存话题、会话、历史补收进度和待发消息。原绑定群保留已有数据库。用 `topic ... --chat oc_...` 查询或发起其他群的话题；省略时进入原绑定群。
+
+飞书的入群事件可识别邀请人。配对的安装者邀请时直接启用；其他邀请和断线期间无法核实邀请人的群会进入待确认状态。只接受安装者通过 Baymax 私聊回复的 `/enable-group <代码>` 或 `/deny-group <代码>`。机器人被移出群时会取消该群的运行、删除该群的本机数据库，并删除该群任务记录中由桥接创建的 Codex 会话。飞书原消息和项目文件仍由各自的系统管理。安装者可以重新邀请并从新话题开始。
+
+如果飞书暂时无法返回完整群清单，不用不完整结果清理历史。在线下用 `doctor` 检查当前可用的群；涉及不同群但写同一项目时，应使用各自明确的任务与工作区。多群版是本机修改，更新前先核对后续版本是否保留多群和退群清理功能。
