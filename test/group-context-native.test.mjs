@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {runConversation} from '../lib/codex-bridge.mjs';
@@ -64,8 +64,12 @@ function options(f,extra={}){
 for(const session of [null,'reference-session']){
   test(`native reference ${session?'resume':'start'} disables external tools and fixes both thread and turn policy`,async t=>{
     const f=fixture(t);let approvals=0,saved;
+    const home=join(f.dir,'private-home');mkdirSync(home,{mode:0o700});
+    writeFileSync(join(home,'AGENT_INSTRUCTIONS.md'),'fixture-private-assessment-rule',{mode:0o600});
+    const settings=options(f,{onApproval:async()=>{approvals++;return {decision:'accept'};},onSession:id=>saved=id});
+    settings.config.codexHome=home;
     const result=await runConversation({runtime:'codex',project:f.dir,session},'conversation','Public references only',
-      options(f,{onApproval:async()=>{approvals++;return {decision:'accept'};},onSession:id=>saved=id}));
+      settings);
     const records=f.records(),methods=records.map(x=>x.method);
     assert.deepEqual(records.find(x=>x.method==='initialize').params.capabilities,{experimentalApi:true});
     assert.equal(result.session,'reference-session');assert.equal(saved,'reference-session');assert.equal(approvals,0);
@@ -73,6 +77,7 @@ for(const session of [null,'reference-session']){
     const read=records.find(x=>x.method==='config/read');
     assert.equal(read.params.cwd,f.dir);assert.equal(read.params.includeLayers,false);
     const thread=records.find(x=>x.method===(session?'thread/resume':'thread/start'));
+    assert.ok(thread.params.developerInstructions.includes('fixture-private-assessment-rule'));
     assert.equal(thread.params.sandbox,'read-only');assert.equal(thread.params.approvalPolicy,'never');
     assert.deepEqual(thread.params.environments,[]);
     if(session)assert.equal(thread.params.threadId,session);else assert.equal(thread.params.threadId,undefined);

@@ -5,7 +5,7 @@ import {mkdtempSync, mkdirSync, readFileSync, writeFileSync, symlinkSync, rmSync
 import {homedir, tmpdir} from 'node:os';
 import {join, isAbsolute, relative} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {codexEnvironment, codexConfigArgs} from '../lib/codex-environment.mjs';
+import {codexEnvironment, codexConfigArgs,localAgentInstructions} from '../lib/codex-environment.mjs';
 import {CodexBridge, runConversation} from '../lib/codex-bridge.mjs';
 import {runAgent} from '../lib/agents.mjs';
 import {Store} from '../lib/store.mjs';
@@ -56,6 +56,7 @@ if(args.includes('app-server')){
   if(m.method==='initialize')send({id:m.id,result:{}});
   if(m.method==='account/read')send({id:m.id,result:{requiresOpenaiAuth:false,account:{type:'chatgpt'}}});
   if(['thread/start','thread/resume'].includes(m.method)){
+   if(process.env.TEST_INSTRUCTIONS_CAPTURE)fs.appendFileSync(process.env.TEST_INSTRUCTIONS_CAPTURE,JSON.stringify({method:m.method,instructions:m.params.developerInstructions})+'\\n');
    if(m.params.sandbox!=='workspace-write'||m.params.approvalPolicy!=='on-request'||m.params.approvalsReviewer!=='auto_review')process.exit(21);
    send({id:m.id,result:{thread:{id:'isolated-thread'},sandbox:{type:'workspaceWrite'},approvalPolicy:'on-request',approvalsReviewer:'auto_review'}});
   }
@@ -66,7 +67,9 @@ if(args.includes('app-server')){
   }
  });
 }else{
+ let prompt='';process.stdin.on('data',chunk=>prompt+=chunk);
  process.stdin.resume();process.stdin.on('end',()=>{
+  if(process.env.TEST_PROMPT_CAPTURE)fs.writeFileSync(process.env.TEST_PROMPT_CAPTURE,prompt);
   console.log(JSON.stringify({type:'thread.started',thread_id:'isolated-exec'}));
   console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'isolated'}}));
   console.log(JSON.stringify({type:'turn.completed'}));
@@ -101,6 +104,28 @@ test('configured isolation pins environment and CLI storage overrides inside its
   assert.equal(values.get('log_dir'), join(home, 'log'));
   assert.ok(isAbsolute(environment.CODEX_SQLITE_HOME));
   assert.ok(!relative(home, environment.CODEX_SQLITE_HOME).startsWith('..'));
+});
+
+test('private instructions belong only to their explicitly selected isolated home',t=>{
+  const {root,home}=fixture(t),other=join(root,'other-home');mkdirSync(other,{mode:0o700});
+  writeFileSync(join(home,'AGENT_INSTRUCTIONS.md'),'fixture-private-review-rule',{mode:0o600});
+  assert.equal(localAgentInstructions({}),'');assert.equal(localAgentInstructions({codexHome:other}),'');
+  assert.equal(localAgentInstructions({codexHome:home}),'fixture-private-review-rule');
+  writeFileSync(join(home,'AGENT_INSTRUCTIONS.md'),'fixture-updated-review-rule');
+  assert.equal(localAgentInstructions({codexHome:home}),'fixture-updated-review-rule');
+});
+
+test('new and resumed conversations receive private rules without changing risk review or global guidance links',async t=>{
+  const {root,home}=fixture(t),bin=fakeCodex(root),capture=join(root,'environment.jsonl'),instructions=join(root,'instructions.jsonl');
+  const common=join(root,'common.md');writeFileSync(common,'shared-preferences');symlinkSync(common,join(home,'AGENTS.md'));
+  writeFileSync(join(home,'AGENT_INSTRUCTIONS.md'),'fixture-bot-specific-rule',{mode:0o600});
+  for(const session of [undefined,'isolated-thread'])await runConversation({runtime:'codex',project:root,session},'conversation','test',{
+    config:{codexBin:bin,codexHome:home,executionMode:'reviewed-autonomy',timeoutMs:5000},
+    env:{TEST_CAPTURE:capture,TEST_INSTRUCTIONS_CAPTURE:instructions}});
+  const records=readFileSync(instructions,'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(records.map(row=>row.method),['thread/start','thread/resume']);
+  assert.ok(records.every(row=>row.instructions.includes('fixture-bot-specific-rule')&&row.instructions.includes('自动风险审核')));
+  assert.equal(readFileSync(join(home,'AGENTS.md'),'utf8'),'shared-preferences');
 });
 
 test('invalid or desktop-shared homes fail closed before an executor can spawn', async t => {
@@ -160,6 +185,17 @@ test('legacy Codex execute and discuss subprocesses cannot escape isolated stora
   const executions = readFileSync(capture, 'utf8').trim().split('\n').map(JSON.parse);
   assert.deepEqual(executions.map(x => x.marker), ['execute', 'discuss']);
   for (const execution of executions) assertIsolated(execution, home);
+});
+
+test('legacy execution includes local rules only for the configured bot',async t=>{
+  const {root,home}=fixture(t),bin=fakeCodex(root),capture=join(root,'exec-env.jsonl'),prompt=join(root,'exec-prompt.txt');
+  writeFileSync(join(home,'AGENT_INSTRUCTIONS.md'),'fixture-local-legacy-rule',{mode:0o600});
+  for(const scoped of [true,false]){
+    await runAgent({runtime:'codex',project:root},'execute','fixture-original-task',{
+      config:{codexBin:bin,...(scoped?{codexHome:home}:{}),timeoutMs:5000},env:{TEST_CAPTURE:capture,TEST_PROMPT_CAPTURE:prompt}});
+    const text=readFileSync(prompt,'utf8');assert.ok(text.includes('fixture-original-task'));
+    assert.equal(text.includes('fixture-local-legacy-rule'),scoped);
+  }
 });
 
 test('doctor checks Codex login in the same isolated environment as its app-server handshake', t => {
