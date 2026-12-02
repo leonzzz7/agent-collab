@@ -10,6 +10,7 @@ function fixture(t,runner,overrides={}){
   const config={...base,...overrides},store=new Store(':memory:'),sent=[],calls=[];
   const transport={
     send:async out=>{sent.push(structuredClone(out));return 'om_delivered_'+sent.length;},
+    forGroup(){return this;},
     ownerMember:async(chat,owner)=>{assert.equal(chat,config.chatId);assert.equal(owner,config.owner);return true;},
     publicGroupContext:async()=>({available:true,partial:false,candidates:[]})
   };
@@ -65,6 +66,33 @@ test('linked result resumes its original session read-only and sends exactly one
   assert.equal(out[0].chat,f.config.chatId);assert.equal(out[0].root,'om_source_root');assert.equal(out[0].state,'sent');
   assert.equal(f.sent.length,1);assert.ok(f.sent[0].body.includes(report.result));assert.ok(f.sent[0].body.includes(report.nextStep));
   assert.ok(f.sent.every(x=>!x.body.includes('CALLBACK_REPLY_MUST_NOT_BE_DELIVERED')));
+});
+
+test('read-only result progress cannot create stages or suppress the substantive reply and owner report',async t=>{
+  for(const status of ['continue','complete','blocked']){
+    const f=fixture(t,async task=>({session:task.session,text:JSON.stringify({reply:'',next:null,
+      ownerReport:{...report,reason:'unblocked'},
+      progress:{status,summary:'第三方已解除本项阻塞',completed:[],remaining:['等待另一位参与者复核'],uncertain:[]},
+      collaborationResults:[{message:'om_consultation_result',disposition:'reply',reply:'本项阻塞已关闭，其他条件仍待核对。',reason:'关联结果包含实质进展'}]})}));
+    const task=sourceTask(f),job=queueCallback(f,task);
+    await f.service.tick();await f.service.flush();await f.service.tick();
+    assert.equal(f.calls.length,1,status);assert.equal(f.calls[0].referenceOnly,true);
+    assert.equal(f.store.one('SELECT state FROM jobs WHERE id=?',job).state,'done');
+    assert.equal(f.service.progress.get(job),null);assert.equal(f.store.all("SELECT id FROM jobs WHERE state='pending'").length,0);
+    assert.equal(f.store.task(task.id).state,'ready');
+    assert.equal(f.sent.filter(out=>out.owner_report===1).length,1);
+    assert.equal(f.sent.filter(out=>out.reply_to==='om_consultation_result').length,1);
+    assert.equal(f.store.one('SELECT state FROM collaboration_obligations WHERE source_message=?','om_consultation_result').state,'settled');
+  }
+});
+
+test('discarded read-only stage metadata still must satisfy the existing checkpoint schema',async t=>{
+  const f=fixture(t,async task=>({session:task.session,text:JSON.stringify({reply:'不得投递',next:null,ownerReport:report,progress:{status:'continue'}})}));
+  const task=sourceTask(f),job=queueCallback(f,task);await f.service.tick();
+  const row=f.store.one('SELECT state,error FROM jobs WHERE id=?',job);
+  assert.equal(row.state,'failed');assert.match(row.error,/检查点格式/);
+  assert.equal(f.store.all('SELECT id FROM outbox WHERE owner_report=1').length,0);
+  assert.equal(f.service.progress.get(job),null);
 });
 
 test('read-only result assessment does not permanently downgrade the next authorized human turn',async t=>{

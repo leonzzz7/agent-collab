@@ -77,6 +77,19 @@ test('failed delivery retains the same outputs without re-evaluating or repeatin
  await tick(f);assert.equal(f.calls.length,1);assert.equal(attempts,2);
 });
 
+test('ordinary bot notices may describe progress without gaining an execution stage',async t=>{
+ for(const status of ['continue','complete','blocked']){
+  const f=fixture(t,async(f,task)=>response(task,{collaborationResults:[result('om_review')],
+   progress:{status,summary:'本轮只读评估完成',completed:[],remaining:['另一个事项仍待核对'],uncertain:[]}}));
+  const received=f.service.receive(review());await tick(f);await tick(f);
+  assert.equal(f.calls.length,1);assert.equal(f.calls[0].options.referenceOnly,true);
+  const job=f.store.one('SELECT id,state FROM jobs WHERE task=?',received.task);
+  assert.equal(job.state,'done');assert.equal(f.service.progress.get(job.id),null);
+  assert.equal(f.sent.filter(out=>out.reply_to==='om_review').length,1);
+  assert.equal(f.store.all('SELECT id FROM exchanges').length,0);
+ }
+});
+
 test('pause, cancellation and owner changes gate already prepared collaboration delivery',async t=>{
  for(const boundary of ['paused','cancelled','owner-changed']){
   const f=fixture(t,async(f,task)=>response(task,{collaborationResults:[result('om_review')]}));

@@ -1,6 +1,6 @@
 {
   "name": "@ikigen/agent-collab",
-  "version": "0.1.0-alpha.20.multigroup.28",
+  "version": "0.1.0-alpha.20.multigroup.29",
   "private": true,
   "type": "module",
   "description": "Persistent Feishu consultation bridge for local coding agents",
