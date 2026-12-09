@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import {join,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {readFileSync,writeFileSync,mkdirSync,openSync,closeSync,unlinkSync,existsSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdirSync,existsSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {homedir} from 'node:os';
 import {Store} from './lib/store.mjs';
@@ -9,6 +9,7 @@ import {home,readConfig,safeProject,saveConfig} from './lib/config.mjs';
 import {startTaskApi} from './lib/local-api.mjs';
 import {GroupRegistry,databasePath,validChat} from './lib/group-registry.mjs';
 import {codexEnvironment,codexConfigArgs} from './lib/codex-environment.mjs';
+import {lock} from './lib/service-lock.mjs';
 
 const here=dirname(fileURLToPath(import.meta.url));
 const [cmd,...args]=process.argv.slice(2);
@@ -24,17 +25,6 @@ function groupCommand(config) {
   return {config:{...config,chatId:chat},store:new Store(databasePath(home(),config.chatId,chat)),operation:args[0]};
 }
 async function stdin(){let s='';for await(const c of process.stdin){s+=c;if(s.length>65536)throw Error('输入过大');}return JSON.parse(s);}
-function lock(){
-  mkdirSync(home(),{recursive:true,mode:0o700});const p=join(home(),'service.lock');
-  try {const fd=openSync(p,'wx',0o600);writeFileSync(fd,String(process.pid));closeSync(fd);}
-  catch {
-    const pid=Number(readFileSync(p,'utf8'));if(!Number.isSafeInteger(pid)||pid<=0)throw Error('服务锁无效，请在本机诊断后移除');
-    try{process.kill(pid,0);throw Error('协作服务已在运行');}catch(e){if(e.code!=='ESRCH')throw e;}
-    unlinkSync(p);const fd=openSync(p,'wx',0o600);writeFileSync(fd,String(process.pid));closeSync(fd);
-  }
-  const unlock=()=>{try{if(readFileSync(p,'utf8')===String(process.pid))unlinkSync(p);}catch{}};
-  process.on('exit',unlock);return unlock;
-}
 function installService(){
   if(process.platform!=='darwin')throw Error('当前后台安装器仅完成 macOS；其他平台尚待验收');
   const esc=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
@@ -140,7 +130,7 @@ async function main(){
     }finally{s.close();}return;
   }
   if(cmd==='start'){
-    const c=readConfig(),unlock=lock();
+    const c=readConfig(),unlock=lock(home());
     const {Feishu}=await import('./lib/feishu.mjs');
     if(c.chatIds){
       const {GroupRouter}=await import('./lib/group-router.mjs');
