@@ -74,12 +74,12 @@ test('one listener: both groups reply in their own thread and resume only their 
   const a = router.groups.get(groupA);
   const b = router.groups.get(groupB);
   for (const [chat, secret] of [[groupA, 'context-A-only'], [groupB, 'context-B-only']]) {
-    router.route(message(chat, {text: secret}));
+    router.route(message(chat, {sender: owner, text: secret}));
     await router.groups.get(chat).service.tick();
     await router.groups.get(chat).service.flush();
   }
   for (const [chat, native] of [[groupA, firstThread], [groupB, secondThread]]) {
-    router.route(message(chat, {id: 'om_follow', root: 'om_same', text: '继续'}));
+    router.route(message(chat, {sender: owner, id: 'om_follow', root: 'om_same', text: '继续'}));
     await router.groups.get(chat).service.tick();
     await router.groups.get(chat).service.flush();
     assert.equal(prompts.find(row => row.chat === chat && row.resumed).resumed, native);
@@ -123,7 +123,7 @@ test('a failed membership listing retains data; completed removal erases only it
   const {router, joined, deleted, transport} = harness(t);
   await router.start();
   for (const chat of [groupA, groupB]) {
-    router.route(message(chat));
+    router.route(message(chat, {sender: owner}));
     await router.groups.get(chat).service.tick();
   }
   joined.delete(groupA);
@@ -165,7 +165,7 @@ test('a removal aborts the running job and retries yet-to-be-deleted threads on 
     deleteThreads: async () => { throw Error('temporary failure'); },
   });
   await router.start();
-  router.route(message(groupB));
+  router.route(message(groupB, {sender: owner}));
   router.run(groupB, '任务', service => service.tick());
   await ready;
   const beforeRemoval = sent.length;

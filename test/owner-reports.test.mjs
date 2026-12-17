@@ -67,6 +67,39 @@ test('a bot-only orphan topic is not treated as an original task merely because 
   }finally{f.s.close();}
 });
 
+test('a bot notice without a human-origin task is not mislabeled as a third-party result',async()=>{
+  const f=fixture();try{
+    f.s.run("DELETE FROM conversation_messages WHERE sender_type='user'");
+    const input={notice:true,event:{app:config.appId,chat:config.chatId,chatType:'group',id:'om_peer_result',sender:'ou_peer',senderType:'app',mentioned:true,source:'platform-event'},replyRoot:'om_source'};
+    const r=await queue(f,{...report,result:'UNBOUND_PRIVATE_TEXT'},input),out=f.s.one('SELECT * FROM outbox WHERE id=?',r.outbox);
+    assert.equal(r.channel,'private');assert.equal(out.chat,config.owner);assert.equal(out.receive_id_type,'open_id');
+    assert.match(out.body,/机器人发起的协作请求/);assert.match(out.body,/om_peer_result/);
+    assert.doesNotMatch(out.body,/第三方结果|未恢复或执行原任务|UNBOUND_PRIVATE_TEXT/);
+    assert.equal(f.s.task(f.task.id).state,'ready');assert.equal(f.s.all('SELECT * FROM owner_confirmations').length,0);
+  }finally{f.s.close();}
+});
+
+test('a bot notice needing owner input preserves the minimal public clarification',async()=>{
+  const f=fixture();try{
+    f.s.run("DELETE FROM conversation_messages WHERE sender_type='user'");
+    const input={notice:true,event:{app:config.appId,chat:config.chatId,chatType:'group',id:'om_peer_result',sender:'ou_peer',senderType:'app',mentioned:true,source:'platform-event'},replyRoot:'om_source'};
+    const r=await queue(f,{...report,reason:'decision',result:'PRIVATE_RESULT'},input),out=f.s.one('SELECT * FROM outbox WHERE id=?',r.outbox);
+    assert.equal(r.channel,'source-notice');assert.equal(out.chat,config.chatId);assert.equal(out.root,'om_source');
+    assert.match(out.body,/协作请求/);assert.doesNotMatch(out.body,/第三方结果|PRIVATE_RESULT|未恢复或继续执行/);
+    assert.equal(f.s.task(f.task.id).state,'ready');assert.equal(f.s.all('SELECT * FROM owner_confirmations').length,0);
+  }finally{f.s.close();}
+});
+
+test('unverified consultation results remain distinct even when notice is also set',async()=>{
+  const f=fixture();try{
+    const input={...f.input,notice:true,replyRoot:'om_unknown'};
+    const r=await queue(f,{...report,result:'PRIVATE_RESULT'},input),out=f.s.one('SELECT * FROM outbox WHERE id=?',r.outbox);
+    assert.equal(out.chat,config.owner);assert.match(out.body,/第三方结果.*无法核验/);
+    assert.doesNotMatch(out.body,/机器人发起的协作请求|PRIVATE_RESULT/);
+    assert.equal(f.s.task(f.task.id).state,'ready');
+  }finally{f.s.close();}
+});
+
 test('cross-group result needs its exact persisted delivery and intake record, not only a human source route',async()=>{
   for(const mutate of [
     input=>({...input,consultationResult:{...input.consultationResult,exchange:'another'}}),

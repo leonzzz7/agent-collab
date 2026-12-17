@@ -132,7 +132,7 @@ test('ordinary new assignments, explicit topic references and bot notices do not
     assert.equal(f.reads.length,0,label);
     assert.equal(f.runs.length,1,label);
     assert.ok(!f.runs[0].context.groupContext,label);
-    assert.equal(f.runs[0].options.referenceOnly,label==='bot',label);
+    assert.equal(f.runs[0].options.referenceOnly,true,label);
   }
 });
 

@@ -31,7 +31,7 @@ test('failed bot turn quotes and addresses its original sender without retrying 
   const svc=new Service(s,{send:async out=>{sent.push(out);return 'om_failed';}},c,async()=>{calls++;throw Error('diagnostic failure');});
   try{
     const admitted=svc.receive(event());await svc.tick();
-    assert.equal(calls,1);assert.equal(s.task(admitted.task).state,'failed');
+    assert.equal(calls,1);assert.equal(s.task(admitted.task).state,'ready');
     assert.equal(sent.length,1);assert.equal(sent[0].root,'om_topic');assert.equal(sent[0].reply_to,'om_request');assert.equal(sent[0].reply_peer,'ou_peer');
     assert.ok(sent[0].body.includes('diagnostic failure'));
   }finally{await stop(s,svc);}

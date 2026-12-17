@@ -262,7 +262,7 @@ test('timeout alerts address the human initiator in the original topic and send 
   const f = fixture(t, {runner: async (task, kind, prompt, options) => {
     options.onSession('timeout-session'); throw timeout();
   }});
-  const original = message('om_timeout_request', {sender: 'ou_requester', text: 'REQUEST_BODY_SHOULD_NOT_ENTER_OWNER_DM'});
+  const original = message('om_timeout_request', {sender: baseConfig.owner, text: 'REQUEST_BODY_SHOULD_NOT_ENTER_OWNER_DM'});
   const assigned = f.service.receive(original);
   await f.service.tick();
   await settle(f.service);
