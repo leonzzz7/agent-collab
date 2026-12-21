@@ -233,6 +233,7 @@ test('terminal and ordinary bot notice rounds retain the existing no-ping-pong r
     }
     await tick(f);
     assert.equal(f.calls.length,1);assert.equal(cross(f).length,0);assert.equal(f.sent.filter(out=>out.chat===target.chat).length,0);
-    assert.match(f.store.one('SELECT error FROM jobs WHERE task=?',admitted.task).error,/结束消息不能触发/);
+    assert.equal(f.store.one('SELECT state FROM jobs WHERE task=?',admitted.task).state,'failed');
+    assert.equal(f.store.all("SELECT id FROM jobs WHERE state='pending'").length,0);
   }
 });

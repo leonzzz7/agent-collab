@@ -6,7 +6,7 @@ import {Feishu} from '../lib/feishu.mjs';
 const cfg={appId:'cli_test',appSecret:'test-only',chatId:'oc_test',owner:'ou_owner',botId:'ou_bot',project:'/tmp',runtime:'codex'};
 const event=(id,extra={})=>({app:cfg.appId,chat:cfg.chatId,id,root:'root',sender:'ou_peer',senderType:'app',text:'Check dependency; no acknowledgement needed',mentioned:true,...extra});
 test('plain addressed bot notice is processed once, may be silent, and cannot create ping-pong',async()=>{
- const s=new Store(':memory:');let count=0;const svc=new Service(s,{send:async()=> 'sent'},cfg,async(t,k,p)=>{count++;assert.match(p,/"notice":true/);return {session:'session',text:'{"reply":"","next":null}'};});
+ const s=new Store(':memory:');let count=0;const svc=new Service(s,{send:async()=> 'sent'},cfg,async(t,k,p,options)=>{count++;assert.equal(options.referenceOnly,true);assert.equal(options.peerReview,true);return {session:'session',text:'{"reply":"","next":null}'};});
  const r=svc.receive(event('notice'));assert.ok(r.queued);assert.ok(svc.receive(event('notice')).duplicate);
  assert.equal(svc.receive(event('same-text')).ignored,'duplicate-notice');
  assert.equal(svc.receive(event('unaddressed',{mentioned:false})).ignored,'unaddressed-bot');
