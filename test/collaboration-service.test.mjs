@@ -67,6 +67,94 @@ test('registered unmentioned participant results keep the exact source task and 
  assert.equal(acceptCrossResult(group,{...link,task:task.id},event,{text:event.text,partial:false}).duplicate,true);
 });
 
+const stage={status:'continue',summary:'已核实 A',completed:[{step:'A',evidence:'已保存 A'}],remaining:['仅完成 B'],uncertain:[]};
+function incoming(f,task){
+ const group={store:f.store,service:f.service};
+ const link=backfillRegistered(group,{sourceTask:task.id,sourceRoot:'om_root',targetChat:'oc_target',targetRoot:'om_target',remoteRequest:'om_target',peers:['ou_charlee']});
+ const e={...review('om_response'),chat:'oc_target',root:'om_target',parent:'om_target',mentioned:false};
+ const receive=()=>acceptCrossResult(group,{...link,task:task.id},e,{text:e.text,partial:false});
+ assert.equal(receive().queued,true);assert.equal(receive().duplicate,true);
+}
+
+test('a callback during an authorized stage runs read-only before the remaining work and a single owner notification',async t=>{
+ for(const reason of ['progress','decision','sensitive']){
+  const f=fixture(t,async(f,task,ctx)=>{
+   if(f.calls.length===1){incoming(f,task);return response(task,{progress:stage});}
+   if(ctx.consultationResult)return response(task,{ownerReport:{...report,reason},
+    collaborationResults:[result('om_response',reason==='progress'?'reply':'owner-needed')]});
+   return response(task,{reply:'B 已交付',progress:{...stage,status:'complete',remaining:[]}});
+  });
+  const {task}=f.service.receive(owner('om_root'));
+  await tick(f);await tick(f);await tick(f);await tick(f);
+  assert.equal(f.calls[1].options.referenceOnly,true);
+  assert.equal(f.sent.filter(x=>x.reply_to==='om_response').length,1);
+  if(reason==='sensitive'){
+   assert.equal(f.calls.length,2);assert.equal(f.store.task(task).state,'failed');continue;
+  }
+  assert.equal(f.calls.length,3);assert.equal(f.calls[2].options.referenceOnly,false);
+  assert.equal(f.calls[2].context.event.id,'om_root');assert.equal(f.calls[2].context.executionProgress.phase,2);
+  assert.deepEqual(f.calls[2].context.executionProgress.checkpoint,stage);
+  assert.deepEqual(f.calls[2].context.pendingCollaborations,[]);
+  assert.equal(f.store.task(task).state,'done');
+  const notices=f.sent.filter(x=>x.body==='B 已交付');assert.equal(notices.length,1);
+  assert.equal(notices[0].owner_report,1);assert.equal(notices[0].root,'om_root');
+ }
+});
+
+test('a late result keeps its own read-only assessment instead of changing an already queued owner phase',async t=>{
+ const f=fixture(t,async(f,task,ctx)=>{
+  if(f.calls.length===1)return response(task,{progress:stage});
+  if(ctx.consultationResult)return response(task,{ownerReport:report,collaborationResults:[result('om_response','owner-needed')]});
+  return response(task,{reply:'B 已交付',progress:{...stage,status:'complete',remaining:[]}});
+ });
+ const {task}=f.service.receive(owner('om_root'));await tick(f);
+ incoming(f,f.store.task(task));await tick(f);await tick(f);
+ assert.equal(f.calls.length,3);assert.deepEqual(f.calls[1].context.pendingCollaborations,[]);
+ assert.ok(!f.calls[1].context.history.some(x=>x.id==='om_response'));
+ assert.equal(f.calls[2].options.referenceOnly,true);assert.equal(f.calls[2].context.pendingCollaborations[0].message,'om_response');
+ assert.equal(f.sent.filter(x=>x.body==='B 已交付').length,1);
+ assert.equal(f.sent.filter(x=>x.reply_to==='om_response').length,1);
+});
+
+test('a callback timeout retries before continuation and a failed retry does not strand the owner phase',async t=>{
+ const f=fixture(t,async(f,task,ctx)=>{
+  if(f.calls.length===1){incoming(f,task);return response(task,{progress:stage});}
+  if(ctx.consultationResult){
+   f.calls.at(-1).options.onExecutor({pid:12345678,state:'closed'});
+   throw Object.assign(Error('timeout'),{code:'AGENT_TIMEOUT',executorExited:true});
+  }
+  return response(task,{reply:'剩余工作完成',progress:{...stage,status:'complete',remaining:[]},collaborationResults:[result('om_response')]});
+ });
+ const {task}=f.service.receive(owner('om_root'));
+ for(let i=0;i<5;i++)await tick(f);
+ assert.deepEqual(f.calls.map(call=>call.options.referenceOnly),[false,true,true,false]);
+ assert.equal(f.calls[3].context.pendingCollaborations[0].message,'om_response');
+ assert.equal(f.store.task(task).state,'done');
+ assert.equal(f.sent.filter(out=>out.reply_to==='om_response').length,1);
+ assert.equal(f.sent.filter(out=>out.body==='剩余工作完成').length,1);
+});
+
+test('restarting inside a callback preserves the owner phase only with verified exit and source',async t=>{
+ for(const mode of ['closed','live','source-changed']){
+  const f=fixture(t,async(f,task,ctx)=>{
+   if(f.calls.length===1){incoming(f,task);return response(task,{progress:stage});}
+   if(ctx.consultationResult)return response(task,{collaborationResults:[result('om_response')]});
+   return response(task,{reply:'B 已交付',progress:{...stage,status:'complete',remaining:[]}});
+  });
+  const {task}=f.service.receive(owner('om_root'));await tick(f);
+  const job=f.store.claimJob(),input=JSON.parse(job.input);
+  assert.equal(f.service.readonlyRetries.start(job,f.store.task(task),input),true);
+  f.service.readonlyRetries.executor(job,{pid:process.pid,state:mode==='live'?'running':'closed'});
+  if(mode==='source-changed')f.store.run("UPDATE conversation_deliveries SET target_root='om_wrong'");
+  assert.equal(f.store.recover(),1);
+  await tick(f);await tick(f);await tick(f);
+  if(mode==='closed'){
+   assert.deepEqual(f.calls.map(x=>x.options.referenceOnly),[false,true,false]);
+   assert.equal(f.store.task(task).state,'done');assert.equal(f.sent.filter(x=>x.body==='B 已交付').length,1);
+  }else{assert.equal(f.calls.length,1);assert.equal(f.store.task(task).state,'uncertain');}
+ }
+});
+
 test('failed delivery retains the same outputs without re-evaluating or repeating the collaboration',async t=>{
  const f=fixture(t,async(f,task)=>response(task,{collaborationResults:[result('om_review')]}));
  let attempts=0;f.service.transport.send=async()=>{attempts++;throw Error('network unavailable');};

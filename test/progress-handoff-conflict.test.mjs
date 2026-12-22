@@ -69,6 +69,26 @@ test('an approved draft can hand off a continued stage to Kyle once while preser
   assert.equal(f.sent.filter(value=>value.chat===target.chat).length,1);assert.equal(pending(f).length,0);
 });
 
+test('a phased handoff only notifies the original owner after actual delivery, once per request',async t=>{
+  for(const fail of [false,true]){
+    const f=fixture(t,async(f,task)=>f.calls.length===1?result(task,{progress:progress()}):result(task,{progress:progress(),next:target}));
+    const send=f.service.transport.send;
+    f.service.transport.send=async out=>{
+      if(out.chat===target.chat&&fail)throw Error('no delivery receipt');
+      return send(out);
+    };
+    f.service.receive(event());await tick(f);await tick(f);await tick(f);
+    const request=cross(f)[0],notices=f.sent.filter(x=>x.body.includes('协作请求已送达'));
+    assert.equal(notices.length,fail?0:1);
+    assert.equal(f.calls.length,2);assert.equal(cross(f).length,1);
+    if(fail)assert.equal(f.store.one('SELECT state FROM outbox WHERE id=?',request.outbox).state,'failed');
+    else{
+      assert.ok(request.remote);assert.equal(notices[0].root,'om_original');assert.equal(notices[0].owner_report,1);
+      assert.deepEqual(f.service.progress.get(f.calls[1].job.id).outputs,[request.outbox,notices[0].id]);
+    }
+  }
+});
+
 test('continued handoff still rejects an unverified cross-group destination before any request is registered',async t=>{
   const f=fixture(t,async(f,task)=>result(task,{progress:progress(),next:{...target,chat:'oc_unverified'},ownerReport:report('progress')}));
   const assigned=f.service.receive(event());await tick(f);

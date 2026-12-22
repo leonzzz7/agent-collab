@@ -70,6 +70,40 @@ test('a complex task checkpoints one phase, then completes remaining work and no
   assert.deepEqual(f.service.progress.get(f.calls[1].job).outputs,[final[0].id]);
 });
 
+test('same-topic collaboration waits for a checkpoint without replacing the original owner input',async t=>{
+  for(const senderType of ['app','user']){
+    const f=fixture(t,{runner:async(task,kind,prompt,options,call)=>{
+      if(f.calls.length===1){
+        f.service.receive(event('om_peer',{root:'om_request',sender:'ou_peer',senderType,text:'请核对测试范围'}));
+        return result('',checkpoint());
+      }
+      if(options.referenceOnly)return result('已核对测试范围',null,{ownerReport:{
+        reason:'decision',result:'另有一项范围外的请求',remaining:'尚未授权',nextStep:'请本人确认新范围'}});
+      return result('后续步骤完成',checkpoint('complete',{remaining:[]}));
+    }});
+    f.service.receive(event());await tick(f);await tick(f);await tick(f);
+    assert.deepEqual(f.calls.map(c=>c.input.event.id),['om_request','om_peer','om_request']);
+    assert.ok(f.calls[1].options.referenceOnly);
+    assert.equal(f.service.progress.get(f.calls[2].job).run,f.calls[0].job);
+    assert.equal(replies(f,'后续步骤完成').length,1);
+  }
+});
+
+test('owner timeout with a pending collaborator still reconciles before any remaining action',async t=>{
+  const f=fixture(t,{runner:async(task,kind,prompt,options)=>{
+    if(f.calls.length===1){
+      f.service.receive(event('om_peer',{root:'om_request',sender:'ou_peer',senderType:'app',text:'核验请求'}));
+      trace(options);throw timeout();
+    }
+    if(options.referenceOnly)return result('核验结论');
+    if(options.recovery)return result('',checkpoint());
+    return result('仅完成 B',checkpoint('complete',{remaining:[]}));
+  }});
+  f.service.receive(event());for(let n=0;n<5;n++)await tick(f);
+  assert.deepEqual(f.calls.map(c=>c.options.referenceOnly?'peer':c.options.recovery?'check':'work'),['work','peer','check','work']);
+  assert.equal(replies(f,'仅完成 B').length,1);
+});
+
 test('hard timeout reconciles effects before running only the remaining authorized step',async t=>{
   let effectA=0,effectB=0;
   const f=fixture(t,{runner:async(task,kind,prompt,options)=>{
