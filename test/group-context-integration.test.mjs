@@ -10,8 +10,8 @@ const event=(id='om_question',extra={})=>({app:config.appId,chat:config.chatId,c
   sender:'ou_gavin',senderType:'user',mentioned:true,created:Date.now(),
   text:'刚才说的是什么任务，必须现在部署吗？',...extra});
 const candidates=[
-  {root:'om_release_a',title:'Alpha release PR 7',messages:[{id:'om_public_a',text:'Public Alpha release discussion'}]},
-  {root:'om_release_b',title:'Another release',messages:[{id:'om_public_b',text:'Public second release discussion'}]},
+  {root:'om_release_a',title:'Alpha release PR 7',items:[{id:'om_release_a',text:'Public Alpha release discussion'}]},
+  {root:'om_release_b',title:'Another release',items:[{id:'om_release_b',text:'Public second release discussion'}]},
 ];
 const reference=(extra={})=>({available:true,partial:false,candidates:structuredClone(candidates),...extra});
 
