@@ -31,9 +31,10 @@ import('node:readline').then(({createInterface})=>createInterface({input:process
  }
  if(m.method==='turn/start'){
   if(process.env.TEST_MODE==='mismatch')process.exit(8);
-  send({id:m.id,result:{}});
-  if(process.env.TEST_MODE==='denied'){
-   send({method:'item/autoApprovalReview/completed',params:${JSON.stringify(review)}});
+  send({id:m.id,result:{turn:{id:'turn'}}});
+  send({method:'turn/started',params:{threadId:'session',turn:{id:'turn'}}});
+  if(['denied','critical'].includes(process.env.TEST_MODE)){
+   send({method:'item/autoApprovalReview/completed',params:{...${JSON.stringify(review)},review:{...${JSON.stringify(review.review)},riskLevel:process.env.TEST_MODE==='critical'?'critical':'high'}}});
   }else{
    send({method:'item/autoApprovalReview/completed',params:{...${JSON.stringify(review)},review:{status:'approved',riskLevel:'low'}}});
   }
@@ -60,10 +61,21 @@ test('reviewed autonomy retains the workspace sandbox and native reviewer for ne
   }
 });
 
-test('a native high-risk denial stops execution and never becomes an automatic approval', async t => {
+test('a native high-risk denial does not become approval or abort an otherwise completed turn', async t => {
+  const {dir, bin} = fakeCodex(t);
+  const reviews=[];
+  const result=await runConversation({runtime:'codex', project:dir}, 'conversation', '执行任务', {
+    config:{...config, codexBin:bin, timeoutMs:5000}, env:{TEST_MODE:'denied'},onReview:value=>reviews.push(value),
+    onApproval:() => { throw Error('A denied action cannot be approved through a callback'); },
+  });
+  assert.equal(result.completed,true);assert.equal(reviews.length,1);
+  assert.deepEqual(reviews[0],{reviewId:'review',review:{status:'denied',riskLevel:'high'}});
+});
+
+test('a native critical denial remains terminal and never becomes an automatic approval', async t => {
   const {dir, bin} = fakeCodex(t);
   await assert.rejects(runConversation({runtime:'codex', project:dir}, 'conversation', '执行任务', {
-    config:{...config, codexBin:bin, timeoutMs:5000}, env:{TEST_MODE:'denied'},
+    config:{...config, codexBin:bin, timeoutMs:5000}, env:{TEST_MODE:'critical'},
     onApproval:() => { throw Error('A terminal denial cannot be approved through a callback'); },
   }), error => error.approvalReview?.reviewId === 'review');
 });
@@ -73,6 +85,25 @@ test('the bridge fails closed before a task when the executor rejects its review
   await assert.rejects(runConversation({runtime:'codex', project:dir}, 'conversation', '执行任务', {
     config:{...config, codexBin:bin, timeoutMs:5000}, env:{TEST_MODE:'mismatch'},
   }), /未接受自动风险审核配置/);
+});
+
+test('a denied action audit remains private while the authorized task completes its safe work',async t=>{
+  const store=new Store(':memory:');t.after(()=>store.close());const sent=[];let calls=0;
+  const service=new Service(store,{send:async out=>{sent.push(out);return 'om_safe_result';}}, {...config},async(task,kind,prompt,options)=>{
+    calls++;assert.ok(prompt.includes('不重放同一请求，不降低权限或更换身份'));
+    assert.ok(prompt.includes('先核对已完成操作与现有评论'));
+    options.onReview({reviewId:'denied-comment',review:{status:'denied',riskLevel:'high'}});
+    return {session:'safe-session',text:JSON.stringify({reply:'已核对现有评论，仅补充一条不含敏感信息的条款建议。',next:null,
+      ownerReport:null,progress:{status:'complete',summary:'审阅已交付',completed:[{step:'普通评论',evidence:'已回读评论ID及其非敏感正文'}],remaining:[],uncertain:[]}})};
+  });
+  t.after(async()=>{service.disable();await service.reactions.stop();});
+  const admitted=service.receive(event);await service.tick();await service.tick();
+  assert.equal(calls,1);assert.equal(store.task(admitted.task).state,'done');
+  assert.equal(store.all('SELECT * FROM owner_confirmations').length,0);
+  const audits=store.all("SELECT value FROM meta WHERE key LIKE 'approval-review:%'");assert.equal(audits.length,1);
+  assert.deepEqual(JSON.parse(audits[0].value),{reviewId:'denied-comment',review:{status:'denied',riskLevel:'high'}});
+  assert.equal(sent.filter(x=>x.body.includes('已核对现有评论')).length,1);
+  assert.ok(sent.every(x=>!/denied-comment|riskLevel|secret=example/.test(x.body)));
 });
 
 test('a denied sensitive action reports in its source topic and only a fresh owner instruction can resume the same task', async t => {
