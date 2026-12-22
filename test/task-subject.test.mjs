@@ -34,6 +34,15 @@ test('short references resolve only against a unique verified catalog and never 
   assert.equal(subjectOf('[PR18]('+b+') 审阅通过',{knownSubjects:[b,other]}).subject,b);
 });
 
+test('standalone platform mentions do not hide a prose-prefixed task declaration',()=>{
+  const mentions='@First Agent @Second Agent @Third';
+  assert.equal(subjectOf(mentions+'\n麻烦三位独立二审 [PR #18]('+b+')，以最新提交为准。',{knownSubjects:[a,b]}).subject,b);
+  assert.equal(subjectOf('@Baymax\nPR17 审阅完成\n\n参考 '+b,{knownSubjects:[a,b]}).subject,a);
+  assert.equal(subjectOf('@Baymax\n请审阅 '+doc).subject,doc);
+  assert.equal(subjectOf('@Baymax\n请继续 T-abcdef12').subject,'task:T-abcdef12');
+  assert.equal(subjectOf('@Baymax\nPR17 和 PR18 需分别处理',{knownSubjects:[a,b]}).status,'ambiguous');
+});
+
 test('multiple title objects remain ambiguous; later evidence cannot change the stated task',()=>{
   const both=subjectOf('请对比 PR17 和 PR18',{knownSubjects:[a,b]});
   assert.equal(both.status,'ambiguous');assert.deepEqual(both.candidates,[a,b]);

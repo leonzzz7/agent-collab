@@ -1,12 +1,12 @@
 {
   "name": "@ikigen/agent-collab",
-  "version": "0.1.0-alpha.20.multigroup.32",
+  "version": "0.1.0-alpha.20.multigroup.33",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "@ikigen/agent-collab",
-      "version": "0.1.0-alpha.20.multigroup.32",
+      "version": "0.1.0-alpha.20.multigroup.33",
       "dependencies": {
         "@larksuiteoapi/node-sdk": "1.76.0"
       },

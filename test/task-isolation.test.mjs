@@ -47,7 +47,7 @@ function request(f,source){
 
 test('a registered response for the wrong object is quarantined once before model input or permission changes',async t=>{
   const f=fixture(t),a=task(f,'a',urlA);task(f,'b',urlB);const {group,link,incoming}=request(f,a);
-  const conclusion={text:'PR18 独立审阅完成，建议修改注册入口。',partial:false};
+  const conclusion={text:'@Baymax\nPR18 独立审阅完成，建议修改注册入口。',partial:false};
   assert.equal(acceptCrossResult(group,link,incoming,conclusion).quarantined,true);
   assert.equal(acceptCrossResult(group,link,incoming,conclusion).duplicate,true);
   await f.service.tick();
