@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Store} from '../lib/store.mjs';
-import {Service} from '../lib/service.mjs';
+import {Service as Bridge} from '../lib/service.mjs';
+
+class Service extends Bridge {
+  openReviewTools(){
+    return {repo:'example/project',call:async(name,{number})=>{
+      assert.equal(name,'project_pr');
+      return {number,base:'a'.repeat(40),head:'b'.repeat(40)};
+    }};
+  }
+}
 
 const c={appId:'cli_test',chatId:'oc_group',chatType:'group',botId:'ou_bot',owner:'ou_owner',runtime:'codex',project:'/tmp'};
 const event=text=>({app:c.appId,chat:c.chatId,chatType:'group',id:'om_review',root:'om_topic',sender:'ou_peer',senderType:'app',text,mentioned:true,created:Date.now(),source:'platform-event'});

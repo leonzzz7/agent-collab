@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdtempSync,rmSync,writeFileSync,symlinkSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,rmSync,writeFileSync,symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createProjectReviewTools,createUnifiedProjectReviewTools} from '../lib/project-review-tools.mjs';
@@ -13,10 +13,13 @@ test('local review tools read project files and reject secrets, traversal and sy
   const project=mkdtempSync(join(tmpdir(),'review-local-'));t.after(()=>rmSync(project,{recursive:true,force:true}));
   writeFileSync(join(project,'source.js'),text);writeFileSync(join(project,'.env'),'private');
   symlinkSync('/etc',join(project,'external'));
+  for(const dir of ['.ikigen-dev','.references','.worktrees'])mkdirSync(join(project,dir));
+  writeFileSync(join(project,'.ikigen-dev/private.txt'),'local notes');
   const tool=createUnifiedProjectReviewTools({project});
   assert.equal((await tool.call('local_project_file',{path:'source.js'})).content,text);
   assert.deepEqual((await tool.call('local_project_tree',{path:''})).entries.map(entry=>entry.path),['source.js']);
-  for(const path of ['.env','../outside','external/passwd'])await assert.rejects(tool.call('local_project_file',{path}));
+  for(const path of ['.env','../outside','external/passwd','.ikigen-dev/private.txt','.references/code','.worktrees/other/src'])
+    await assert.rejects(tool.call('local_project_file',{path}));
 });
 function fixture(t,{remote='git@github.com:leonzzz7/project.git',overrides={}}={}){
   const project=mkdtempSync(join(tmpdir(),'review-tools-'));t.after(()=>rmSync(project,{recursive:true,force:true}));
