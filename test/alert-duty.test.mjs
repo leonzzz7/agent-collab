@@ -174,3 +174,56 @@ test('concurrent delivery and severity changes mention the installer only once',
   await duty.process();
   assert.equal(out().length,2);assert.equal(out()[1].owner_report,0);
 });
+
+test('only matching recent logs and verified code support a specific diagnosis',()=>{
+  const batch=[{severity:'critical',kind:'app',rule:'执行失败率异常'}];
+  const current={label:'生产日志 · 通知前 5 分钟',value:'数据库连接等待 8，任务租约过期 2'};
+  const previous={...current,label:'生产日志 · 再前 5 分钟'};
+  const code=[{label:'代码证据',value:'TraceAcquireEnd 第 100 行'},{label:'代码证据',value:'failExpired 第 40 行'}];
+  const match=diagnose(batch,[current,...code]);
+  assert.match(match.body,/缩短事务/);
+  assert.match(match.body,/租约过期/);
+  assert.equal(match.needsFix,false);
+  for(const facts of [[previous,...code],[current]])assert.doesNotMatch(diagnose(batch,facts).body,/缩短事务/);
+});
+
+test('role-specific code checks cover the entire unsuperseded batch',async t=>{
+  const {duty,receive}=fixture(t);
+  let rules;
+  duty.inspect=async(_a,_p,_s,batch)=>{rules=batch.map(a=>a.rule);return [];};
+  await receive(raw(1,notification('预警汇总',row('排队等待过久')+'\n'+row('注册量异常',uuid.slice(0,-1)+'7'))));
+  await duty.process();
+  assert.deepEqual(rules,['排队等待过久','注册量异常']);
+});
+
+const assessment={cause:'疑似重试放大',evidence:'存在上游限流',advice:'调整并发',verification:'复查限流率',needsFix:true};
+test('model recommendations go only to the alert topic and never authorize repairs',async t=>{
+  const {duty,receive,out,s}=fixture(t);
+  duty.policy={...policy,analysis:{enabled:true}};
+  let calls=0;
+  duty.analyze=async()=>{calls++;return assessment;};
+  await receive(raw(1));await duty.process();
+  await receive(raw(2,notification('严重告警 5 分钟未认领')));await duty.process();
+  assert.equal(calls,1);assert.equal(out().length,1);
+  assert.match(out()[0].body,/调整并发/);assert.match(out()[0].body,/确认/);
+  assert.equal(out()[0].root,'om_1');assert.equal(out()[0].owner_report,1);
+  assert.equal(s.one('SELECT COUNT(*) n FROM jobs').n,0);
+});
+test('a recovery during model inference drops the obsolete assessment and never mentions the owner',async t=>{
+  const {duty,receive,out}=fixture(t);
+  duty.policy={...policy,analysis:{enabled:true}};
+  duty.analyze=async()=>{await receive(raw(2,notification('告警恢复')));return assessment;};
+  await receive(raw(1));await duty.process();await duty.process();
+  assert.equal(out().length,1);assert.match(out()[0].body,/恢复通知/);
+  assert.doesNotMatch(out()[0].body,/调整并发/);assert.equal(out()[0].owner_report,0);
+});
+test('model timeout returns the evidence and targeted rules without leaking the failure',async t=>{
+  const {duty,receive,out}=fixture(t);
+  duty.policy={...policy,analysis:{enabled:true}};
+  duty.inspect=async()=>[{label:'生产日志 · 通知前 5 分钟',value:'上游 429 14 次'}];
+  duty.analyze=async()=>{throw Error('timeout:private');};
+  await receive(raw(1));await duty.process();
+  assert.equal(out().length,1);assert.match(out()[0].body,/规则排查/);
+  assert.match(out()[0].body,/上游 429 14 次/);assert.doesNotMatch(out()[0].body,/private/);
+  assert.equal(out()[0].owner_report,0);
+});

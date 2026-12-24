@@ -80,6 +80,8 @@ async function main(){
           const duty=c.chatIds&&readAlertPolicy(home(),{...c,chatId:chat});
           checks.groups.push({chat,ready:roster.some(b=>b.bot_id===c.botId),historyReadable:true,
             alertDuty:duty?{sourcesVerified:duty.sources.every(source=>roster.some(b=>b.bot_id===source.botId)),
+              journalConfigured:duty.logs?.enabled===true,codeConfigured:!!duty.code?.project,
+              independentAnalysis:duty.analysis?.enabled===true,
               pending:s.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='alert_incidents'")
                 ?s.one('SELECT COUNT(*) n FROM alert_incidents WHERE pending=1').n:null}:null,
             uncertain:s.one("SELECT COUNT(*) n FROM jobs WHERE state='uncertain'").n,

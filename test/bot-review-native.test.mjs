@@ -68,3 +68,25 @@ test('tool calls from another turn cannot reach the project reader',async t=>{
   }));
   assert.equal(calls,0);assert.equal(f.records().find(x=>x.id===100&&!x.method).result.success,false);
 });
+
+test('alert analysis cannot inherit review tools, sessions or general output fields',async t=>{
+  const f=fixture(t);let calls=0;
+  const result=await runConversation({runtime:'codex',project:f.dir,session:'existing'},'alert','{}',options(f,{
+    imageInputs:[{type:'image',url:'ignored'}],
+    createReviewTools:async()=>{calls++;throw Error();},
+  }));
+  const records=f.records(),thread=records.find(x=>x.method==='thread/start').params;
+  const turn=records.find(x=>x.method==='turn/start').params;
+  assert.equal(calls,0);assert.equal(thread.ephemeral,true);
+  assert.equal(thread.config.project_doc_max_bytes,0);
+  assert.deepEqual(thread.dynamicTools,[]);assert.deepEqual(thread.environments,[]);
+  assert.equal(thread.sandbox,'read-only');assert.equal(thread.approvalPolicy,'never');
+  assert.equal(thread.config.features.shell_tool,false);assert.equal(thread.config.web_search,'disabled');
+  assert.match(thread.developerInstructions,/只读告警值班助手/);
+  assert.deepEqual(turn.input,[{type:'text',text:'{}'}]);
+  assert.deepEqual(turn.sandboxPolicy,{type:'readOnly',networkAccess:false});
+  assert.deepEqual(turn.outputSchema.required,['assessment']);
+  assert.deepEqual(turn.outputSchema.properties.assessment.required,['cause','evidence','advice','verification','needsFix']);
+  assert.equal(records.find(x=>x.id===100&&!x.method).result.success,false);
+  assert.deepEqual(result.clientRequests,['item/tool/call']);
+});
