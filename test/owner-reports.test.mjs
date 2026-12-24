@@ -25,6 +25,15 @@ function fixture({c={},member=async()=>true,path=':memory:'}={}){
     consultationResult:{chat:'oc_target',root:'om_target',message:'om_peer_result',sender:'ou_peer',text:'公开结论',exchange:'ex',partial:false}};
   return {s,c:cfg,conversations,confirmations,owner,task:s.task(task.id),input};
 }
+test('Baymax reports keep the result, remaining condition and decision together',t=>{
+  const {owner,s}=fixture({c:{replyTone:'baymax'}});
+  t.after(()=>s.close());
+  const text=owner.body({...report,reason:'sensitive'});
+  assert.ok(text.startsWith(report.result));
+  assert.ok(text.includes(report.remaining));assert.ok(text.endsWith(report.nextStep));
+  assert.match(text,/这一步等你决定/);assert.doesNotMatch(text,/●|\/confirm/);
+});
+
 async function queue(f,value=report,input=f.input){const p=await f.owner.prepare(f.task,input,value);return f.s.tx(()=>f.owner.queue(f.task,input,value,p));}
 
 test('owner report is a separate fixed-recipient delivery in the original task topic',async()=>{

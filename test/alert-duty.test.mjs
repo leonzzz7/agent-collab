@@ -197,6 +197,23 @@ test('role-specific code checks cover the entire unsuperseded batch',async t=>{
 });
 
 const assessment={cause:'疑似重试放大',evidence:'存在上游限流',advice:'调整并发',verification:'复查限流率',needsFix:true};
+test('Baymax leads with the decision, keeps the confirmation and reserves a smile for recovery',async t=>{
+  const {duty,receive,out,s}=fixture(t);
+  duty.config={...config,replyTone:'baymax'};
+  duty.policy={...policy,analysis:{enabled:true}};
+  duty.analyze=async()=>({...assessment,checks:[]});
+  await receive(raw(1));await duty.process();
+  const [request]=out();
+  assert.match(request.body,/^有一步需要你来决定。.*没有执行修复。/);
+  assert.match(request.body,/调整并发/);assert.match(request.body,/@我/);
+  assert.doesNotMatch(request.body,/●/);
+  assert.equal(request.owner_report,1);
+  assert.equal(s.one('SELECT COUNT(*) n FROM jobs').n,0);
+  await receive(raw(2,notification('告警恢复')));await duty.process();
+  assert.match(out().at(-1).body,/\( ●ᵕ●\)$/);
+  assert.equal(out().at(-1).owner_report,0);
+});
+
 test('model recommendations go only to the alert topic and never authorize repairs',async t=>{
   const {duty,receive,out,s}=fixture(t);
   duty.policy={...policy,analysis:{enabled:true}};

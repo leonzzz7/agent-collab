@@ -44,6 +44,7 @@ if(m.method==='initialize')send({id:m.id,result:{}});
 if(['thread/start','thread/resume'].includes(m.method)){
  if(m.params.sandbox!=='danger-full-access'||m.params.approvalPolicy!=='on-request'||!m.params.developerInstructions.includes('已移除旧版'))process.exit(7);
  if(m.params.developerInstructions.includes('大白式的语气')!==(process.env.TEST_BAYMAX_TONE==='yes'))process.exit(10);
+ if(m.params.developerInstructions.split('像大白一样').length!==(process.env.TEST_BAYMAX_TONE==='yes'?2:1))process.exit(11);
  if(m.method==='thread/resume'&&m.params.threadId!=='original-thread')process.exit(8);
  send({id:m.id,result:{thread:{id:'original-thread'}}});
 }

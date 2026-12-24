@@ -288,6 +288,24 @@ test('timeout alerts address the human initiator in the original topic and send 
   assert.deepEqual(f.store.all('SELECT id FROM outbox').map(x => x.id), ids);
 });
 
+test('Baymax keeps timeouts clear and the paired notice private',async t=>{
+  const f=fixture(t,{config:{replyTone:'baymax'},runner:async()=>{throw timeout();}});
+  const original=message('om_tone_timeout');
+  const {task}=f.service.receive(original);
+  await f.service.tick();await settle(f.service);
+  const notices=f.store.all("SELECT * FROM outbox WHERE body LIKE '%超时%'");
+  assert.equal(notices.length,2);
+  for(const notice of notices){
+    assert.ok(notice.body.includes(task));
+    assert.match(notice.body,/我还没拿到完整结果/);
+    assert.match(notice.body,/核对进度/);
+    assert.doesNotMatch(notice.body,/●|RAW_ERROR|Original authorized request/);
+  }
+  assert.equal(notices.find(n=>n.chat===original.chat).root,original.id);
+  assert.equal(notices.find(n=>n.receive_id_type==='open_id').chat,baseConfig.owner);
+  assert.equal(f.store.nextJob(),undefined);
+});
+
 test('private timeout produces only its original private-topic notice without a duplicate owner DM', async t => {
   const f = fixture(t, {config: {chatId: 'oc_private', chatType: 'p2p'}, runner: async () => { throw timeout(); }});
   const e = message('om_private_timeout', {chat: 'oc_private', chatType: 'p2p', mentioned: false});

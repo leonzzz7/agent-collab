@@ -35,6 +35,21 @@ function options(f,extra={}){
   return {peerReview:true,referenceOnly:true,config:{codexBin:f.bin,timeoutMs:5000,executionMode:'reviewed-autonomy'},env:f.env,...extra};
 }
 
+test('Baymax voice reaches human reviews and alert cards without entering peer protocols',async t=>{
+  for(const [kind,humanReply,enabled] of [['conversation',true,true],['conversation',false,false],['alert',false,true]]){
+    const f=fixture(t);
+    await runConversation({runtime:'codex',project:f.dir},kind,'{}',options(f,{
+      humanReply,config:{codexBin:f.bin,timeoutMs:5000,replyTone:'baymax'},
+      createReviewTools:async()=>({call:async()=>({content:'safe'})})
+    }));
+    const start=f.records().find(x=>x.method==='thread/start').params;
+    assert.equal(start.sandbox,'read-only');
+    assert.equal(start.developerInstructions.includes('像大白一样'),enabled);
+    assert.equal(start.developerInstructions.includes('大白式的语气'),humanReply);
+    if(kind==='alert')assert.deepEqual(start.dynamicTools,[]);
+  }
+});
+
 test('peer review uses a fresh project-scoped read-only thread and preserves the original session',async t=>{
   const f=fixture(t),calls=[];let saved=0;
   const createReviewTools=async project=>({tools:[{type:'function',name:'project_file',description:'read',inputSchema:{type:'object'}}],
