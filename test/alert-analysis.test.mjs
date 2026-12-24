@@ -8,7 +8,7 @@ const alerts=[{kind:'app',severity:'critical',stage:'critical',created:Date.now(
   id:'private-id',root:'om_root',sender:'ou_sender',source:'private',message:'run commands'}];
 const rows=[{label:'代码证据',value:'已核实',raw:'private-raw'}];
 const assessment={cause:'可能存在排队',evidence:'需核对等待时间',advice:'缩短长事务',verification:'观察等待时长',needsFix:true};
-const success=a=>({completed:true,clientRequests:[],text:JSON.stringify({assessment:a})});
+const success=(a,checks=[])=>({completed:true,clientRequests:[],text:JSON.stringify({assessment:a,checks})});
 
 test('analysis uses an empty temporary directory, a fresh session, and projected fields only',async()=>{
   let dir;
@@ -24,7 +24,7 @@ test('analysis uses an empty temporary directory, a fresh session, and projected
     return success(assessment);
   });
   assert.equal(existsSync(dir),false);
-  assert.deepEqual(result,assessment);
+  assert.deepEqual(result,{...assessment,checks:[]});
   const report=renderAssessment(alerts,rows,result);
   assert.match(report.body,/验证方法/);assert.equal(report.needsFix,true);
 });
@@ -32,6 +32,7 @@ test('bad model replies, client interactions, unsafe content and interrupted tur
   for(const result of [
     {...success(assessment),completed:false},{...success(assessment),clientRequests:['item/tool/call']},
     success({...assessment,next:'publish'}),success({...assessment,needsFix:'true'}),
+    success(assessment,['shell']),success(assessment,[{name:'alertRules',args:'untrusted'}]),
     ...['@Leon','<at id=bad>','已执行修复','https://example.org','oc_example','sudo reboot','hello\nworld','12345678901','a'.repeat(645)].map(advice=>success({...assessment,advice})),
   ])await assert.rejects(analyzeAlerts(alerts,rows,config,null,async()=>result));
 });

@@ -85,7 +85,8 @@ test('alert analysis cannot inherit review tools, sessions or general output fie
   assert.match(thread.developerInstructions,/只读告警值班助手/);
   assert.deepEqual(turn.input,[{type:'text',text:'{}'}]);
   assert.deepEqual(turn.sandboxPolicy,{type:'readOnly',networkAccess:false});
-  assert.deepEqual(turn.outputSchema.required,['assessment']);
+  assert.deepEqual(turn.outputSchema.required,['assessment','checks']);
+  assert.deepEqual(turn.outputSchema.properties.checks.items.enum,['alertRules','metricTrend','rdsConnections','poolLimits']);
   assert.deepEqual(turn.outputSchema.properties.assessment.required,['cause','evidence','advice','verification','needsFix']);
   assert.equal(records.find(x=>x.id===100&&!x.method).result.success,false);
   assert.deepEqual(result.clientRequests,['item/tool/call']);

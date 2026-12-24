@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {collectEvidence} from '../lib/alert-evidence.mjs';
+import {collectEvidence,collectTrend} from '../lib/alert-evidence.mjs';
 
 const config={region:'cn-example',cli:'/example/bin/aliyun',ecs:'i-ecs',rds:'pgm-rds',redis:'r-redis'};
 const alert={created:Date.now(),rule:'untrusted arguments',id:'https://invalid.test/'};
@@ -66,4 +66,14 @@ test('pressure counts distinct high samples and ignores repeated points',async()
   }});
   assert.match(result[0].value,/其中 2 点达到 90%/);
   assert.doesNotMatch(result[1].value,/达到/);
+});
+
+test('trends use two disjoint windows on the bound database and distinguish missing from zero',async()=>{
+  const calls=[];
+  const result=await collectTrend({...alert,rule:'云监控 数据库连接数'},config,{execute:async(cli,args)=>{
+    calls.push(args);assert.equal(JSON.parse(args.at(-1))[0].instanceId,config.rds);
+    const p={instanceId:config.rds,timestamp:alert.created-300000,Maximum:0};
+    return response([p,{...p,timestamp:alert.created-300001,Maximum:30},{...p,instanceId:'unrelated',Maximum:80}]);
+  }});
+  assert.equal(calls.length,3);assert.match(result[0].value,/连接 30.0%（1 点） → 0.0%（1 点）/);
 });

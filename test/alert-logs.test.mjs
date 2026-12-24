@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {collectLogs} from '../lib/alert-logs.mjs';
+import {collectLogs,collectPools} from '../lib/alert-logs.mjs';
 
 const path=fileURLToPath(new URL('../lib/alert-journal.py',import.meta.url));
 const revision='b'.repeat(40),digest='sha256:'+'3'.repeat(64),alert={created:Date.now(),rule:'untrusted'};
@@ -45,4 +45,14 @@ test('invalid destination, stale timestamps and aborted inspection do not invoke
   await collectLogs({created:Date.now()-1900000},config,{read});
   await assert.rejects(collectLogs(alert,config,{read,signal:AbortSignal.abort()}),{name:'AbortError'});
   assert.equal(calls,0);
+});
+
+test('pool inspection exposes numeric limits only, separate from live utilization',async()=>{
+  const mock={counts:{api:2,worker:3,video:1,scheduler:1},app:[20,5],batch:[10,0],clients:1000,password:'private'};
+  const read=async(c,time,signal,pool)=>{assert.equal(pool,true);return JSON.stringify(mock);};
+  const [row]=await collectPools(alert,config,{read});
+  assert.match(row.value,/20\+5/);assert.doesNotMatch(row.value,/private/);
+  mock.app=['private',2];
+  const [gap]=await collectPools(alert,config,{read});
+  assert.match(gap.value,/未能核实/);assert.doesNotMatch(gap.value,/private/);
 });

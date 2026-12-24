@@ -227,3 +227,72 @@ test('model timeout returns the evidence and targeted rules without leaking the 
   assert.match(out()[0].body,/上游 429 14 次/);assert.doesNotMatch(out()[0].body,/private/);
   assert.equal(out()[0].owner_report,0);
 });
+
+test('only the final assessment can request a fix after a bounded, deduplicated investigation',async t=>{
+  const {duty,receive,out,s}=fixture(t);
+  duty.policy={...policy,analysis:{enabled:true}};
+  const requested=[];
+  duty.check=async(a,p,names)=>{
+    assert.equal(a.rule,'模型调用异常');
+    requested.push(names);
+    return [{label:'指标趋势',value:'没有持续压力'}];
+  };
+  duty.analyze=async(batch,rows)=>rows.length?
+    {...assessment,needsFix:false,advice:'暂时无需调整',checks:[]}:
+    {...assessment,checks:['metricTrend','metricTrend']};
+  await receive(raw(1));await duty.process();
+  assert.deepEqual(requested,[['metricTrend']]);
+  assert.equal(out().length,1);assert.equal(out()[0].owner_report,0);
+  assert.match(out()[0].body,/暂时无需调整/);assert.doesNotMatch(out()[0].body,/调整并发/);
+  assert.equal(s.one('SELECT COUNT(*) n FROM jobs').n,0);
+});
+
+test('a cloud connection alarm runs all checks and only asks the owner for the repair',async t=>{
+  const {duty,receive,out,s}=fixture(t);
+  duty.policy={...policy,analysis:{enabled:true}};
+  let calls=0;
+  duty.check=async(a,p,names)=>{
+    calls++;assert.deepEqual(names,['alertRules','metricTrend','rdsConnections','poolLimits']);
+    return [{label:'触发记录',value:'已匹配目标实例及事件'}];
+  };
+  duty.analyze=async()=>({...assessment,checks:[]});
+  await receive(raw(1,'IKIGEN 云监控 · 严重告警\n规则名称：数据库连接数\n事件编号：example'));
+  await duty.process();
+  assert.equal(calls,1);assert.equal(out().length,1);assert.equal(out()[0].owner_report,1);
+  assert.match(out()[0].body,/触发记录已核实/);assert.match(out()[0].body,/尚未执行/);
+  assert.equal(s.one('SELECT COUNT(*) n FROM jobs').n,0);
+});
+
+test('a recovery during a follow-up lookup prevents a stale verdict',async t=>{
+  const {duty,receive,out}=fixture(t);
+  duty.policy={...policy,analysis:{enabled:true}};
+  let calls=0;
+  duty.check=async()=>{await receive(raw(2,notification('告警恢复')));return [];};
+  duty.analyze=async()=>{calls++;return {...assessment,checks:['poolLimits']};};
+  await receive(raw(1));await duty.process();await duty.process();
+  assert.equal(calls,1);assert.equal(out().length,1);assert.match(out()[0].body,/恢复通知/);
+  assert.equal(out()[0].owner_report,0);
+});
+
+test('a second request for more checks terminates with evidence, not an execution loop',async t=>{
+  const {duty,receive,out}=fixture(t);
+  duty.policy={...policy,analysis:{enabled:true}};
+  let calls=0,checks=0;
+  duty.check=async()=>{checks++;return [{label:'连接池上限',value:'信息不全'}];};
+  duty.analyze=async()=>{calls++;return {...assessment,checks:['poolLimits']};};
+  await receive(raw(1));await duty.process();
+  assert.equal(calls,2);assert.equal(checks,1);assert.equal(out().length,1);
+  assert.match(out()[0].body,/信息不全/);assert.equal(out()[0].owner_report,0);
+});
+
+test('simulations stay separate and cannot ask for a production repair',async t=>{
+  const {duty,receive,out}=fixture(t);
+  duty.policy={...policy,analysis:{enabled:true}};
+  duty.check=async()=>[];
+  duty.analyze=async()=>({...assessment,checks:[]});
+  const content='IKIGEN 云监控 · 预警\n规则名称：CPU 使用率\n事件编号：event-1';
+  await receive(raw(1,'【模拟告警】\n'+content));await duty.process();
+  await receive(raw(2,content));await duty.process();
+  assert.equal(out().length,2);assert.equal(out()[0].owner_report,0);
+  assert.match(out()[0].body,/模拟无需修复/);assert.match(out()[1].body,/触发尚未证实/);
+});
