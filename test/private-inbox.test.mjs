@@ -21,7 +21,7 @@ function harness(t, runner) {
   const sent = [], prompts = [], routers = [], directoryCalls = [], deleted = [];
   let saved = {...config};
   const transport = {
-    joinedChats: async () => new Map([[group, '协作群']]),
+    joinedChats: async () => new Map([[group, {name:'协作群',external:false}]]),
     listen() {},
     send: async out => {
       const remote = 'om_delivery_' + (sent.length + 1);

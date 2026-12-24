@@ -4,6 +4,7 @@ import {existsSync, mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {GroupRouter} from '../lib/group-router.mjs';
+import {Feishu} from '../lib/feishu.mjs';
 
 const groupA = 'oc_first';
 const groupB = 'oc_second';
@@ -23,7 +24,7 @@ function message(chat, fields = {}) {
 
 function harness(t, extra = {}) {
   const root = mkdtempSync(join(tmpdir(), 'collab-multigroup-'));
-  const joined = new Map([[groupA, '原群'], [groupB, '新群']]);
+  const joined = new Map([[groupA, {name:'原群',external:false}], [groupB, {name:'新群',external:false}]]);
   const sent = [];
   const prompts = [];
   const deleted = [];
@@ -94,11 +95,11 @@ test('one listener: both groups reply in their own thread and resume only their 
     [[groupA, 'om_same'], [groupB, 'om_same'], [groupA, 'om_same'], [groupB, 'om_same']]);
 });
 
-test('owner invitation activates, other invitations require the paired owner in a DM', async t => {
+test('external groups require the paired owner in a DM even if the owner invited the bot', async t => {
   const {router, joined, sent} = harness(t);
   await router.start();
-  joined.set(invite, '同事新群');
-  await router.membership('joined', {chat_id: invite, operator_id: {open_id: 'ou_kyle'}});
+  joined.set(invite, {name:'外部群', external:true});
+  await router.membership('joined', {chat_id: invite, operator_id: {open_id: owner}, external:false});
   assert.equal(router.groups.has(invite), false);
   assert.equal(router.route(message(invite)), undefined);
   const code = router.registry.get(invite).code;
@@ -111,12 +112,86 @@ test('owner invitation activates, other invitations require the paired owner in 
   }
   await router.route(message('oc_dm', {chatType: 'p2p', sender: owner, text: '/enable-group ' + code}));
   assert.equal(router.groups.has(invite), true);
-  joined.set(third, '自己新群');
-  await router.membership('joined', {chat_id: third, operator_id: {open_id: owner}});
-  assert.equal(router.groups.has(third), true);
   const total = sent.length;
-  await router.membership('joined', {chat_id: third, operator_id: {open_id: owner}});
+  await router.reconcile();
+  assert.equal(router.groups.has(invite), true);
   assert.equal(sent.length, total);
+});
+
+test('live and offline internal invitations need no approval and keep independent scopes', async t => {
+  const {router, joined, sent} = harness(t);
+  joined.set(invite, {name:'断线期间加入', external:false});
+  await router.start();
+  joined.set(third, {name:'同事邀请', external:false});
+  await router.membership('joined', {chat_id:third, operator_id:{open_id:'ou_kyle'}});
+  const since=router.registry.get(third).since;
+  await router.reconcile();
+  await router.membership('joined', {chat_id:third, operator_id:{open_id:owner}});
+  assert.equal(router.registry.get(third).since,since);
+  assert.equal(sent.length,0);
+  assert.equal(router.collaborationGroups(groupA).find(g=>g.chat===third).name,'同事邀请');
+  for(const chat of [invite,third]){
+    assert.equal(router.registry.get(chat).status,'active');
+    assert.ok(router.route(message(chat)).queued);
+  }
+  const ids=[invite,third].map(chat=>router.groups.get(chat).store.one('SELECT id FROM tasks').id);
+  assert.notEqual(...ids);
+});
+
+test('missing flags require approval, later verified internal status recovers unless denied', async t => {
+  const {router, joined, sent} = harness(t);
+  await router.start();
+  joined.set(invite,{name:'未知'});
+  joined.set(third,{name:'错误类型',external:'false'});
+  await router.reconcile();
+  await router.reconcile();
+  assert.equal(sent.length,2);
+  const code=router.registry.get(invite).code;
+  const rejected=router.registry.get(third).code;
+  assert.ok(code&&rejected);
+  await router.route(message('oc_dm',{chatType:'p2p',sender:owner,text:'/deny-group '+rejected}));
+  joined.set(invite,{name:'已核实',external:false});
+  joined.set(third,{name:'已拒绝',external:false});
+  await router.reconcile();
+  await router.membership('joined',{chat_id:third,operator_id:{open_id:owner}});
+  await router.route(message('oc_dm',{chatType:'p2p',sender:owner,text:'/deny-group '+code}));
+  assert.equal(router.registry.get(invite).status,'active');
+  assert.equal(router.registry.get(third).status,'denied');
+  assert.equal(router.groups.has(third),false);
+});
+
+test('an auto-enabled group changing to external is parked until approved',async t=>{
+  const {router,joined,sent}=harness(t);
+  joined.set(invite,{name:'协作群',external:false});
+  await router.start();
+  const other=router.groups.get(groupA);
+  const service=router.groups.get(invite).service;
+  joined.set(invite,{name:'协作群',external:true});
+  await router.reconcile();await router.reconcile();
+  assert.equal(service.enabled,false);
+  assert.equal(router.groups.has(invite),false);
+  assert.equal(router.route(message(invite)),undefined);
+  assert.equal(router.groups.get(groupA),other);
+  assert.ok(existsSync(router.path(invite)));
+  assert.equal(sent.length,1);
+  const code=router.registry.get(invite).code;
+  await router.route(message('oc_dm',{chatType:'p2p',sender:owner,text:'/enable-group '+code}));
+  await router.reconcile();
+  assert.ok(router.groups.get(invite).service.enabled);
+});
+
+test('joined group pages preserve boolean flags and exclude private chats',async()=>{
+  const f=Object.create(Feishu.prototype);
+  f.client={im:{chat:{list:async({params})=>({code:0,data:params.page_token?{
+    items:[{chat_id:groupB,external:true},{chat_id:third,external:'false'},{chat_id:'oc_dm',chat_mode:'p2p',external:false},
+      {chat_id:invite,external:true}],has_more:false
+  }:{items:[{chat_id:groupA,name:'话题',chat_mode:'topic',external:false},{chat_id:invite,external:false}],has_more:true,page_token:'next'}})}}};
+  const groups=await f.joinedChats();
+  assert.deepEqual(groups.get(groupA),{name:'话题',external:false});
+  assert.equal(groups.get(groupB).external,true);
+  assert.equal(groups.get(third).external,null);
+  assert.equal(groups.get(invite).external,null);
+  assert.equal(groups.has('oc_dm'),false);
 });
 
 test('a failed membership listing retains data; completed removal erases only its files and Codex threads', async t => {
@@ -139,11 +214,12 @@ test('a failed membership listing retains data; completed removal erases only it
   for (const suffix of ['', '-wal', '-shm', '-journal']) assert.ok(!existsSync(router.path(groupA) + suffix));
   assert.ok(existsSync(router.path(groupB)));
   assert.equal(router.groups.get(groupB).store.all('SELECT session FROM tasks')[0].session, secondThread);
-  joined.set(groupA, '原群重新邀请');
+  joined.set(groupA, {name:'原群重新邀请', external:true});
   await router.reconcile();
   assert.equal(router.registry.get(groupA).status, 'pending');
   assert.equal(router.groups.has(groupA), false);
-  await router.membership('joined', {chat_id: groupA, operator_id: {open_id: owner}});
+  const code=router.registry.get(groupA).code;
+  await router.route(message('oc_dm',{chatType:'p2p',sender:owner,text:'/enable-group '+code}));
   assert.equal(router.groups.get(groupA).store.all('SELECT id FROM tasks').length, 0);
   assert.equal(router.route(message(groupA, {created: 1})).ignored, 'before-group-activation');
 });
@@ -189,8 +265,8 @@ test('a removal aborts the running job and retries yet-to-be-deleted threads on 
 test('the background timer starts a fourth group job while earlier groups are idle or blocked', async t => {
   t.mock.timers.enable({apis: ['setInterval']});
   const {router, joined, prompts, sent} = harness(t);
-  joined.set(invite, '第三群');
-  joined.set(third, '第四群');
+  joined.set(invite, {name:'第三群',external:false});
+  joined.set(third, {name:'第四群',external:false});
   await router.start();
   for (const chat of [invite, third]) {
     await router.membership('joined', {chat_id: chat, operator_id: {open_id: owner}});
@@ -231,8 +307,8 @@ test('busy groups take turns across timer ticks without exceeding the global con
       return {session, text: JSON.stringify({reply: '完成', next: null})};
     },
   });
-  joined.set(invite, '第三群');
-  joined.set(third, '第四群');
+  joined.set(invite, {name:'第三群',external:false});
+  joined.set(third, {name:'第四群',external:false});
   await router.start();
   for (const chat of [invite, third]) {
     await router.membership('joined', {chat_id: chat, operator_id: {open_id: owner}});

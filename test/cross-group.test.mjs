@@ -12,7 +12,7 @@ const base={appId:app,owner,botId:bot,project:'/tmp',runtime:'codex',chatId:a,ch
 const event=(chat,id,text,extra={})=>({app,chat,id,text,chatType:'group',sender:owner,senderType:'user',mentioned:true,created:Date.now(),...extra});
 
 async function fixture(t,overrides={},options={}){
-  const root=mkdtempSync(join(tmpdir(),'collab-cross-')),sent=[],raw=new Map(),joined=new Map([[a,'source'],[b,'target']]);
+  const root=mkdtempSync(join(tmpdir(),'collab-cross-')),sent=[],raw=new Map(),joined=new Map([[a,{name:'source',external:false}],[b,{name:'target',external:false}]]);
   let serial=0;
   const transport={joinedChats:async()=>new Map(joined),send:async out=>{
     const id='om_sent_'+(++serial);sent.push({...out,remote:id});
