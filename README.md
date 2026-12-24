@@ -2,6 +2,30 @@
 
 让每个人自己的电脑、专属飞书机器人和本机 Codex 连通。直接 @机器人 开始工作，在同一话题反复讨论、咨询和执行；支持实现同一协议的 Agent 之间协作。
 
+## 可选的群告警值班
+
+多群模式下，只有本机私有文件 `~/.agent-collab/alert-duty.json` 中明确列出且已启用的群会自动接收指定来源的告警。文件必须归当前用户所有，权限为 `0600`。以下占位值仅说明格式。每个群单独设置启用时间（毫秒时间戳）、来源和生产环境，变更后重启服务，用 `doctor` 核对各群的 `alertDuty`、来源成员和积压数量。
+
+```json
+{
+  "appId": "cli_receiver",
+  "owner": "ou_installer",
+  "groups": {
+    "oc_selected": {
+      "since": 1800000000000,
+      "sources": [{"appId": "cli_monitor", "botId": "ou_monitor"}],
+      "origin": "https://prod.example.org",
+      "detail": {"enabled": true},
+      "cloud": {"cli": "/path/to/aliyun", "region": "cn-example", "ecs": "i-example", "rds": "pgm-example", "redis": "r-example"}
+    }
+  }
+}
+```
+
+来源取自接收应用回读原消息的 `sender.id` 和 `sender.open_bot_id`。新增群时在 `groups` 下追加一项。告警正文仅匹配受支持的生产应用通知及云监控卡片。演练、普通聊天、启用前消息和超过 30 分钟的旧告警不会启动排查。相同事件的提醒去重，升级和恢复回到首次告警话题。
+
+应用探针只访问配置域名的固定健康路径。云指标使用本机已授权的阿里云 CLI 查询通知前五分钟的采样峰值。值班队列独立于执行器，只发送脱敏建议。涉及修复时，在原话题提及已经核验的安装者。实际变更需安装者另行明确指示。私有配置、群标识、云实例和凭据均留在本机。
+
 ## 一句话安装
 
 交给自己电脑上的 Codex：

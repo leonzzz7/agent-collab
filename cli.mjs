@@ -71,12 +71,17 @@ async function main(){
       const identityMatched=bot.botId===c.botId;
       const groups=c.chatIds?new GroupRegistry(home(),c).entries().filter(([,v])=>v.status==='active').map(([id])=>id):[c.chatId];
       checks.groups=[];
+      const {readAlertPolicy}=await import('./lib/alert-duty.mjs');
       for(const chat of groups){
         const roster=await f.bots(chat);
         await f.history(chat,{limit:1});
         const s=new Store(databasePath(home(),c.chatId,chat),{readOnly:true});
         try{
+          const duty=c.chatIds&&readAlertPolicy(home(),{...c,chatId:chat});
           checks.groups.push({chat,ready:roster.some(b=>b.bot_id===c.botId),historyReadable:true,
+            alertDuty:duty?{sourcesVerified:duty.sources.every(source=>roster.some(b=>b.bot_id===source.botId)),
+              pending:s.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='alert_incidents'")
+                ?s.one('SELECT COUNT(*) n FROM alert_incidents WHERE pending=1').n:null}:null,
             uncertain:s.one("SELECT COUNT(*) n FROM jobs WHERE state='uncertain'").n,
             failedDeliveries:s.one("SELECT COUNT(*) n FROM outbox WHERE state='failed'").n,
             reactionErrors:s.one("SELECT name FROM sqlite_master WHERE type='table' AND name='job_reactions'")
