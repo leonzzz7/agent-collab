@@ -79,6 +79,114 @@ test('an explicit owner instruction returns to the existing task and original se
   assert.equal(JSON.parse(ownInput.input).event.senderType,'local');
 });
 
+test('a new subject gets a fresh topic, owner phase and verified audience exactly once',async t=>{
+  const f=fixture(t),a=task(f,'source',urlA);
+  const {link}=request(f,a);
+  f.store.run("INSERT INTO conversation_participants VALUES(?,?)",link.outbox,'ou_second');
+  const e=event(a.root,'om_derive','顺带让他们review下pr18吧');
+  const first=f.service.receive(e);
+  assert.ok(first.derived);assert.notEqual(first.task,a.id);
+  assert.equal(f.service.receive(e).duplicate,true);
+  assert.equal(f.service.receive({...e,id:'om_duplicate'}).blocked,'pending-topic');
+  assert.equal(f.store.all('SELECT * FROM jobs').length,0);
+  assert.equal(f.store.all('SELECT * FROM local_topics').length,1);
+  const calls=[];
+  f.service.validateRegistered=async(chat,ids)=>calls.push([chat,ids]);
+  f.service.conversations.validateRegistered=()=>true;
+  const runner=f.service.conversationRunner;
+  f.service.conversationRunner=async(...args)=>{
+    const result=await runner(...args);
+    assert.ok(args[2].includes('derivedFrom 仅说明'));
+    result.text=JSON.stringify({reply:'',next:{recipient:'ou_peer',recipients:['ou_second','ou_peer'],body:'请核对 '+urlB,chat:'oc_target',channel:'topic'}});
+    return result;
+  };
+  await f.service.tick();await f.service.tick();
+  assert.equal(f.calls.length,1);
+  const [{task:child,context}]=f.calls;
+  assert.equal(child.id,first.task);assert.equal(child.session,null);
+  assert.equal(context.taskContext.subject,urlB);
+  assert.deepEqual(context.taskContext.derivedFrom,{fromTask:a.id,message:e.id,chat:'oc_target',recipients:['ou_peer','ou_second']});
+  assert.ok(context.executionProgress);assert.equal(context.taskContext.handoff,null);
+  assert.ok(!JSON.stringify(context).includes(urlA));assert.deepEqual(context.pendingCollaborations,[]);
+  assert.equal(f.store.task(a.id).session,'session_source');
+  assert.equal(f.store.all('SELECT * FROM jobs WHERE task=?',a.id).length,0);
+  assert.equal(f.store.one('SELECT state FROM jobs WHERE task=?',child.id).state,'done');
+  assert.equal(calls.length,2);
+  const sent=f.sent.filter(o=>o.chat==='oc_target');assert.equal(sent.length,1);
+  assert.equal(sent[0].root,null);assert.match(sent[0].body,/pull\/18/);
+  const row=f.store.one("SELECT * FROM conversation_deliveries WHERE outbox=?",sent[0].id);
+  assert.notEqual(row.root,a.root);assert.notEqual(row.target_root,link.target_root);
+  assert.equal(f.service.receive(e).duplicate,true);
+  assert.equal(f.store.all('SELECT * FROM jobs').length,1);
+});
+
+test('document and arbitrary owner assignments use independent subjects and no implicit audience',async t=>{
+  const doc='https://tenant.feishu.cn/wiki/DocRef';
+  for(const text of ['另外帮我审阅 '+doc,'另开一个任务：整理昨日的服务超时情况']){
+    const f=fixture(t),a=task(f,'src',urlA);request(f,a);
+    const r=f.service.receive(event(a.root,'om_separate',text));assert.ok(r.derived);
+    await f.service.tick();
+    const [{context}]=f.calls;
+    assert.equal(context.taskContext.subject,text.includes(doc)?doc:'task:'+r.task);
+    assert.deepEqual(context.taskContext.derivedFrom,{fromTask:a.id,message:'om_separate'});
+    assert.equal(context.history.some(item=>item.body.includes(urlA)),false);
+  }
+});
+
+test('no guessed audience, participant changes, ambiguous objects or untrusted assignments start a child',async t=>{
+  for(const mode of ['missing','multiple','unverified','two','peer','bot','broken']){
+    const f=fixture(t),a=task(f,'parent',urlA);
+    const e=event(a.root,'om_guard','顺带让他们review下pr18吧');
+    if(mode==='two')e.text+='和 PR19';
+    if(mode==='peer'||mode==='bot'){e.sender='ou_else';e.senderType=mode==='bot'?'app':'user';}
+    if(mode==='broken')e.contentPartial=true;
+    if(mode!=='missing')request(f,a);
+    if(mode==='multiple'){
+      const other=task(f,'other',urlA),{link}=request(f,other);
+      f.store.run('UPDATE conversation_deliveries SET root=? WHERE outbox=?',a.root,link.outbox);
+      f.store.run("INSERT INTO conversation_participants VALUES(?,?)",link.outbox,'ou_other');
+    }
+    const result=f.service.receive(e);
+    if(mode==='unverified'){
+      assert.ok(result.derived);
+      f.service.validateRegistered=async()=>{throw Error('outside group');};await f.service.tick();
+      assert.equal(f.calls.length,0);assert.ok(!f.sent.some(o=>o.chat==='oc_target'));
+    }else{
+      assert.ok(!result?.derived,mode);
+      assert.equal(f.store.all('SELECT * FROM local_topics').length,0);
+    }
+  }
+});
+
+test('a pending independent incident investigation survives restart without repeating the source instruction',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'collab-derive-')),path=join(dir,'state.sqlite');
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const f=fixture(t,{path}),a=task(f,'parent',urlA);request(f,a);
+  const e=event(a.root,'om_other','顺带让他们排查登录失败的原因，只读分析');
+  const r=f.service.receive(e);assert.equal(r.derived,true);
+  await f.close();
+  const resumed=fixture(t,{path});resumed.service.validateRegistered=async()=>true;
+  assert.equal(resumed.service.receive(e).duplicate,true);
+  await resumed.service.tick();await resumed.service.tick();
+  assert.equal(resumed.calls.length,1);
+  const [{context}]=resumed.calls;
+  assert.equal(context.taskContext.subject,'task:'+r.task);
+  assert.deepEqual(context.taskContext.derivedFrom.recipients,['ou_peer']);
+  assert.equal(resumed.store.all('SELECT * FROM job_reactions WHERE message=?',e.id).length,1);
+  await resumed.close();
+});
+
+test('a changed model audience cannot redirect the inherited collaboration',async t=>{
+  const f=fixture(t),a=task(f,'parent',urlA);request(f,a);
+  f.service.validateRegistered=async()=>true;f.service.conversations.validateRegistered=()=>true;
+  f.service.conversationRunner=async()=>({text:JSON.stringify({reply:'',next:{
+    channel:'topic',chat:'oc_target',recipient:'ou_other',recipients:['ou_other'],body:'请核查 '+urlB}})});
+  const r=f.service.receive(event(a.root,'om_redirect','也让他们检查 '+urlB));
+  await f.service.tick();
+  assert.equal(f.store.task(r.task).state,'failed');
+  assert.ok(!f.sent.some(o=>o.chat==='oc_target'));
+});
+
 test('another user or bot cannot transfer an instruction to the owner task',t=>{
   for(const senderType of ['user','app']){
     const f=fixture(t),a=task(f,'a',urlA),b=task(f,'b',urlB);
