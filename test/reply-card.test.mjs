@@ -4,6 +4,7 @@ import {replyMessage} from '../lib/reply-card.mjs';
 import {Feishu} from '../lib/feishu.mjs';
 import {decode} from '../lib/conversations.mjs';
 import {messageContent} from '../lib/message-content.mjs';
+import {subjectOf} from '../lib/task-subject.mjs';
 
 test('ordinary reply uses a readable card with Markdown, code, links and Baymax face',()=>{
   const body='已完成。 (●—●)\n\n- 第一项\n- [结果](https://example.com/result?a=1&b=2)\n\n```go\nif a < b { fmt.Println("ok") }\n```';
@@ -20,6 +21,24 @@ test('valid and malformed collaboration tails and native mentions stay byte-iden
     const data=replyMessage(body);assert.equal(data.msg_type,'text');assert.equal(JSON.parse(data.content).text,body);
   }
   assert.deepEqual(decode(JSON.parse(replyMessage('question\n[agent-collab:v1]'+JSON.stringify(wire)).content).text).envelope,wire);
+});
+
+test('registered mentions use only the recorded exact prefix, with task identity before mentions',()=>{
+  const peers=['ou_a','ou_b'],prefix=peers.map(x=>`<at user_id="${x}">协作参与者</at>`).join(' ')+'\n';
+  const url='https://github.com/example/project/pull/78',body=prefix+`请评审 [PR #78](${url})。`;
+  const sent=replyMessage(body,null,{recipients:peers});assert.equal(sent.msg_type,'interactive');
+  assert.equal(subjectOf(messageContent('interactive',sent.content).text).subject,url);
+  assert.throws(()=>replyMessage(body,null,{recipients:['ou_a','ou_forged']}),/不一致/);
+  assert.throws(()=>replyMessage(body+'<at id=all></at>',null,{recipients:peers}),/未经核验/);
+  assert.throws(()=>replyMessage(body,null,{recipients:['ou_a','ou_a']}),/无效/);
+  const long=prefix+'**结论** '+('字'.repeat(15000))+' [详情](https://example.com)';
+  const fallback=replyMessage(long,null,{recipients:peers});assert.equal(fallback.msg_type,'text');
+  assert.match(JSON.parse(fallback.content).text,/结论/);assert.match(JSON.parse(fallback.content).text,/详情（https:\/\/example.com）/);
+  assert.ok(!JSON.parse(fallback.content).text.includes('**'));
+  const doc='https://example.feishu.cn/docx/abcdef';
+  const mixed=replyMessage(prefix+`请审阅文档 ${doc}\nPR #78: ${url} 是参考资料`,null,{recipients:peers});
+  assert.equal(subjectOf(messageContent('interactive',mixed.content).text).subject,doc);
+  assert.ok(!JSON.parse(mixed.content).body.elements[0].content.includes('PR #78 · '+doc));
 });
 
 test('presentation cannot activate raw card HTML or image resources; code stays literal',()=>{

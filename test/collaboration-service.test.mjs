@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Store} from '../lib/store.mjs';
 import {Service} from '../lib/service.mjs';
-import {backfillRegistered,acceptCrossResult} from '../lib/cross-group.mjs';
+import {backfillRegistered,acceptCrossResult,crossCandidates} from '../lib/cross-group.mjs';
 import {collaborationResults} from '../lib/collaboration-results.mjs';
+import {Feishu,normalize} from '../lib/feishu.mjs';
+import {subjectOf,peerPullRequest} from '../lib/task-subject.mjs';
 
 const config={appId:'cli_collaboration',chatId:'oc_source',chatType:'group',botId:'ou_bot',owner:'ou_owner',runtime:'codex',project:'/tmp'};
 const owner=(id,extra={})=>({app:config.appId,chat:config.chatId,chatType:'group',sender:config.owner,senderType:'user',id,mentioned:true,created:Date.now(),source:'platform-event',text:'请处理已授权任务',...extra});
@@ -201,6 +203,59 @@ test('ordinary multi-recipient request emits one registered message and no proto
  assert.ok(!requests[0].body.includes('user_id="all"'));assert.ok(!requests[0].body.includes('ou_unregistered'));
  assert.equal(f.store.all("SELECT * FROM conversation_deliveries WHERE delivery='registered'").length,1);
  assert.equal(f.store.all('SELECT * FROM conversation_participants').length,2);
+});
+
+test('registered card routes verified mentions and replies to the original task exactly once',async t=>{
+ const url='https://github.com/example/project/pull/78',peers=['ou_kyle','ou_gavin','ou_charlee'];
+ const f=fixture(t,async(f,task)=>response(task,{next:{recipient:peers[0],recipients:peers,channel:'topic',chat:'oc_target',body:`请独立 Review [PR #78](${url})，回复具体结论。`}}));
+ f.service.validateRegistered=async()=>{};f.service.conversations.validateRegistered=()=>{};
+ const calls=[],adapter=Object.create(Feishu.prototype);
+ adapter.config={...config};adapter.client={im:{message:{create:async request=>{calls.push(request);return {code:0,data:{message_id:'om_card'}};}}}};
+ f.service.transport=adapter;
+ const started=f.service.receive(owner('om_original'));await tick(f);
+ assert.equal(calls.length,1);const payload=calls[0].data;
+ assert.equal(payload.msg_type,'interactive');
+ const delivered=f.store.one("SELECT * FROM conversation_deliveries WHERE delivery='registered'");
+ assert.equal(delivered.remote,'om_card');assert.equal(delivered.target_root,'om_card');assert.equal(payload.uuid,delivered.outbox);
+ const card=JSON.parse(payload.content),markdown=card.body.elements[0].content;
+ for(const peer of peers)assert.ok(markdown.includes(`<at id=${peer}></at>`));
+ const group={store:f.store,service:f.service};
+ for(const [i,peer] of peers.entries()){
+  const receiverId='ou_receiver_'+i,receiverConfig={...config,appId:'cli_receiver_'+i,chatId:'oc_target',botId:receiverId,owner:'ou_receiver_owner'};
+  const incoming=normalize(receiverConfig.appId,{sender:{sender_type:'bot',sender_id:{open_id:'ou_baymax'}},message:{message_id:'om_card',chat_id:'oc_target',chat_type:'group',message_type:'interactive',content:payload.content,mentions:[{key:'@_user_1',id:{open_id:receiverId},name:'Agent'}]}},receiverId);
+  assert.equal(incoming.mentioned,true);assert.equal(subjectOf(incoming.text).subject,url);assert.equal(peerPullRequest(incoming.text).link,url);
+  const receiverStore=new Store(':memory:'),responses=[];
+  const receiver=new Service(receiverStore,{send:async out=>{responses.push(out);return 'om_answer_'+i;}},receiverConfig,
+    async task=>({session:'review-session',text:JSON.stringify({reply:'PR #78 已核验，发现一项待处理问题。',next:null})}));
+  try{
+   const accepted=receiver.receive(incoming);assert.equal(accepted.queued,true);
+   await receiver.tick();await receiver.flush();assert.equal(responses.length,1);
+   const result={app:config.appId,chat:'oc_target',chatType:'group',id:'om_answer_'+i,root:'om_card',parent:'om_card',sender:peer,senderType:'app',mentioned:false,source:'platform-event',created:Date.now(),text:responses[0].body};
+   const links=crossCandidates(group,result);assert.equal(links.length,1);
+   assert.equal(acceptCrossResult(group,links[0],result,{text:result.text,partial:false}).task,started.task);
+   assert.equal(acceptCrossResult(group,links[0],result,{text:result.text,partial:false}).duplicate,true);
+  }finally{receiver.disable();await receiver.reactions.stop();receiverStore.close();}
+ }
+ assert.equal(f.store.one("SELECT COUNT(*) n FROM jobs WHERE json_extract(input,'$.consultationResult.message') IS NOT NULL").n,3);
+ await f.service.flush();assert.equal(calls.length,1);
+});
+
+test('registered delivery retries keep identical card payload and preserve earlier legacy attempts',async t=>{
+ for(const legacy of [false,true]){
+  const f=fixture(t,async(f,task)=>response(task,{next:{recipient:'ou_peer',recipients:['ou_peer'],channel:'topic',chat:'oc_target',body:'请看 **说明** [链接](https://example.com)'}}));
+  f.service.validateRegistered=async()=>{};f.service.conversations.validateRegistered=()=>{};
+  const calls=[],adapter=Object.create(Feishu.prototype);adapter.config={...config};
+  adapter.client={im:{message:{create:async request=>{calls.push(request.data);if(!legacy&&calls.length===1){
+   adapter.prepare=function(out){const next=Feishu.prototype.prepare.call(this,out);next.data.content='renderer changed after restart';return next;};
+   throw Error('timeout');
+  }return {code:0,data:{message_id:'om_card'}};}}}};
+  f.service.transport=adapter;f.service.flushing=true;f.service.receive(owner('om_original'));await f.service.tick();f.service.flushing=false;
+  f.store.run("UPDATE outbox SET state='sent' WHERE chat=?",config.chatId);
+  if(legacy)f.store.run("UPDATE outbox SET attempts=1 WHERE chat='oc_target'");
+  await f.service.flush();if(!legacy)await f.service.flush();
+  if(legacy){assert.equal(calls.length,1);assert.equal(calls[0].msg_type,'text');assert.match(JSON.parse(calls[0].content).text,/\*\*说明\*\*/);}
+  else {assert.equal(calls.length,2);assert.equal(calls[0].msg_type,'interactive');assert.deepEqual(calls[1],calls[0]);}
+ }
 });
 
 test('resolution cannot target another message, skip its source, or replace an owner decision with silence',()=>{
