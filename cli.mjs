@@ -125,6 +125,22 @@ async function main(){
       else throw Error('task new 从 stdin 读取 {title,request}；task list 查看任务');
     }finally{s.close();}return;
   }
+  if(cmd==='protocol-card'&&['verify','probe'].includes(args[0])){
+    const {config:c,store:s}=groupCommand(readConfig());
+    try{
+      const {Feishu}=await import('./lib/feishu.mjs');
+      const transport=new Feishu(c);
+      if(args[0]==='probe'){
+        const {sendProtocolCardProbe}=await import('./lib/protocol-probe.mjs');
+        const result=await sendProtocolCardProbe({store:s,config:c,transport,task:args[1],peer:args[2]});
+        console.log(JSON.stringify(result));
+      }else{
+        const {verifyProtocolCardEvidence}=await import('./lib/protocol-cards.mjs');
+        const evidence=await verifyProtocolCardEvidence({store:s,config:c,transport,task:args[1],requestId:args[2],responseId:args[3]});
+        console.log(JSON.stringify({verified:true,chat:evidence.chat,peer:evidence.peer,request:evidence.request,response:evidence.response}));
+      }
+    }finally{s.close();}return;
+  }
   if(cmd==='topic'){
     const {config:c,store:s}=groupCommand(readConfig());
     try{
