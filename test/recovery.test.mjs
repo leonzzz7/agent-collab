@@ -15,8 +15,8 @@ test('plain addressed bot notice is processed once, may be silent, and cannot cr
 });
 test('history resolves bot identity through same-app platform record, not a name or app-id guess',async()=>{
  const f=new Feishu(cfg),s=new Store(':memory:'),svc=new Service(s,{},cfg);
- const m={message_id:'history',root_id:'root',chat_id:cfg.chatId,msg_type:'text',sender:{id:'cli_peer',id_type:'app_id',sender_type:'app'},mentions:[{key:'@_user_1',id:cfg.botId}],body:{content:'{"text":"@_user_1 Check dependencies"}'}};
- f.client={im:{message:{list:async()=>({code:0,data:{items:[structuredClone(m)]}}),get:async()=>({code:0,data:{items:[{...m,sender:{...m.sender,open_bot_id:'ou_peer'}}]}})}}};
+ const m={message_id:'history',root_id:'root',chat_id:cfg.chatId,create_time:'1000',msg_type:'text',sender:{id:'cli_peer',id_type:'app_id',sender_type:'app'},mentions:[{key:'@_user_1',id:cfg.botId}],body:{content:'{"text":"@_user_1 Check dependencies"}'}};
+ f.client={im:{message:{list:async()=>({code:0,data:{items:[structuredClone(m)],has_more:false}}),get:async()=>({code:0,data:{items:[{...m,sender:{...m.sender,open_bot_id:'ou_peer'}}]}})}}};
  const batch=await f.replay(cfg.chatId,'chat',1),e=f.fromHistory(batch.items[0],null);assert.equal(e.sender,'ou_peer');assert.ok(svc.receive(e).queued);
  assert.equal(svc.receive({...e,id:'self',sender:cfg.botId}).ignored,'self-or-unknown');
  assert.equal(svc.receive({...e,id:'unresolved',sender:'cli_peer'}).ignored,'unresolved-platform-sender');
@@ -48,7 +48,7 @@ test('history requests canonical sender identities and raw cards without batch i
  const f=new Feishu(cfg);
  f.client={im:{message:{list:async({params})=>{
   assert.equal(params.with_sender_name,true);assert.equal(params.card_msg_content_type,'user_card_content');
-  return {code:0,data:{items:['m1','m2'].map(message_id=>({message_id,sender:{id:'cli_peer',id_type:'app_id',sender_type:'app',open_bot_id:'ou_peer'}}))}};
+  return {code:0,data:{items:['m1','m2'].map(message_id=>({message_id,create_time:'1000',sender:{id:'cli_peer',id_type:'app_id',sender_type:'app',open_bot_id:'ou_peer'}})),has_more:false}};
  },get:async()=>{throw Error('Canonical identity already supplied');}}}};
  const r=await f.replay('chat','chat',1);assert.ok(r.items.every(m=>m.sender.open_bot_id==='ou_peer'));
 });

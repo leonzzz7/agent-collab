@@ -216,12 +216,13 @@ test('history and quoted topic reads request original cards and named sender dat
   }
 });
 
-test('thread replay paginates without server start_time and filters old messages locally only after complete pagination', async () => {
+test('thread replay preserves chronological order without server time filters', async () => {
   const requests = [];
   const f = adapter({im: {message: {list: async request => {
     requests.push(request);
     assert.equal(request.params.container_id_type, 'thread');
     assert.equal(Object.hasOwn(request.params, 'start_time'), false);
+    assert.equal(request.params.sort_type, 'ByCreateTimeAsc');
     assert.equal(request.params.card_msg_content_type, 'user_card_content');
     assert.equal(request.params.with_sender_name, true);
     if (!request.params.page_token) return {code: 0, data: {items: [historyMessage({message_id: 'om_old', create_time: '1000'})],

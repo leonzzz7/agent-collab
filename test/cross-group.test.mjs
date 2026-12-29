@@ -86,6 +86,28 @@ test('a native reply creating a thread on an earlier result remains in registere
   assert.equal((await f.router.route(callback)).task,c.task);
 });
 
+test('a revoked registered request backs off without closing its source exchange or hiding other errors',async t=>{
+  const errors=[],f=await fixture(t);
+  f.router.onError=name=>errors.push(name);
+  const c=await consult(f),target=f.router.groups.get(b),get=target.service.transport.getMessage;
+  let calls=0;
+  target.service.transport.getMessage=async id=>{
+    calls++;
+    if(id===c.link.target_root){const error=Error('已撤回');error.code='MESSAGE_DELETED';throw error;}
+    return get(id);
+  };
+  await f.router.syncRegisteredTopics();
+  await f.router.syncRegisteredTopics();
+  assert.equal(calls,1);
+  assert.ok(Number(target.store.one('SELECT value FROM meta WHERE key=?','registered:deleted:'+c.link.target_root).value)>0);
+  assert.equal(c.group.store.one('SELECT state FROM exchanges WHERE id=?',c.link.exchange_id).state,'open');
+  assert.deepEqual(errors,[]);
+  target.store.run('UPDATE meta SET value=? WHERE key=?',String(Date.now()-31*60*1000),'registered:deleted:'+c.link.target_root);
+  target.service.transport.getMessage=async()=>{throw Error('network');};
+  await f.router.syncRegisteredTopics();
+  assert.deepEqual(errors,['已登记协作话题补收']);
+});
+
 test('cross-group intake permits progress but keeps duplicate, TTL, peer and message budgets',async t=>{
   const f=await fixture(t),c=await consult(f);
   assert.ok((await f.router.route(result(f,c.link,'om_first','same result'))).queued);
