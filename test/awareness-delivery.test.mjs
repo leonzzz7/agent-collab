@@ -24,7 +24,21 @@ function fixture(t){
     evidence:[{id:'om_source',hash:project('om_source')}],complete:true,target:{kind:'public',root:'om_source',task:null}};
   assert.ok(queue.remember(event.id,claim.claim_token,decision));
   const result=queue.finish(event.id,{token:claim.claim_token,reply:'公开回答'});assert.ok(result.outbox);
-  return {store,service,queue,raw,sent,out:result.outbox};
+  return {store,service,queue,raw,sent,out:result.outbox,config:c,transport};
+}
+
+function taskCandidate(f,{sourceRoot='om_task_root'}={}){
+  const c=f.config,root='om_task_root';
+  const task=f.store.createTask({title:'one',owner:c.owner,project:c.project,runtime:c.runtime});
+  f.store.run('UPDATE tasks SET session=? WHERE id=?','session_one',task.id);
+  f.store.run('INSERT INTO conversations(app,chat,root,task) VALUES(?,?,?,?)',c.appId,c.chatId,root,task.id);
+  f.raw.get('om_source').root_id=sourceRoot;
+  const row=f.store.one('SELECT decision FROM awareness_intake WHERE message=?','om_event'),decision=JSON.parse(row.decision);
+  const raw=f.raw.get('om_source'),projected=projectVisibleMessage(raw,{app:c.appId,chat:c.chatId,botId:c.botId});
+  decision.evidence[0].hash=awarenessFingerprint(raw,projected);
+  decision.target={kind:'task',root,task:task.id};
+  f.store.run('UPDATE awareness_intake SET decision=? WHERE message=?',JSON.stringify(decision),'om_event');
+  return {task,root};
 }
 
 test('a group-awareness reply rechecks the source and sends its existing outbox once',async t=>{
@@ -48,4 +62,41 @@ test('temporary source read failure retains the original unsent outbox',async t=
 test('a send with uncertain receipt is not automatically repeated',async t=>{
   const f=fixture(t);f.store.run('UPDATE outbox SET attempts=1 WHERE id=?',f.out);await f.service.flush();
   assert.equal(f.sent.length,0);assert.equal(f.store.one('SELECT state FROM outbox WHERE id=?',f.out).state,'uncertain');
+});
+
+test('an unchanged same-topic task candidate can be delivered once',async t=>{
+  const f=fixture(t);taskCandidate(f);await f.service.flush();await f.service.flush();
+  assert.equal(f.sent.length,1);assert.equal(f.store.one('SELECT state FROM outbox WHERE id=?',f.out).state,'sent');
+});
+
+test('a task topic rebound before delivery invalidates the old answer',async t=>{
+  const f=fixture(t),{root}=taskCandidate(f),c=f.config;
+  const other=f.store.createTask({title:'two',owner:c.owner,project:c.project,runtime:c.runtime});
+  f.store.run('UPDATE conversations SET task=? WHERE app=? AND chat=? AND root=?',other.id,c.appId,c.chatId,root);
+  await f.service.flush();
+  assert.equal(f.sent.length,0);assert.equal(f.store.one('SELECT state FROM outbox WHERE id=?',f.out).state,'cancelled');
+});
+
+test('a task changed during platform reread cannot send the old answer',async t=>{
+  const f=fixture(t),{task}=taskCandidate(f),get=f.transport.getMessage;
+  f.transport.getMessage=async id=>{
+    const result=await get(id);
+    if(id==='om_source')f.store.run('UPDATE tasks SET state=? WHERE id=?','cancelled',task.id);
+    return result;
+  };
+  await f.service.flush();
+  assert.equal(f.sent.length,0);assert.equal(f.store.one('SELECT state FROM outbox WHERE id=?',f.out).state,'cancelled');
+});
+
+test('a same-group message from another topic is not task evidence',async t=>{
+  const f=fixture(t);taskCandidate(f,{sourceRoot:'om_other_root'});await f.service.flush();
+  assert.equal(f.sent.length,0);assert.equal(f.store.one('SELECT state FROM outbox WHERE id=?',f.out).state,'cancelled');
+});
+
+test('a sent receipt can bind the exact source to the same task and topic',async t=>{
+  const f=fixture(t),{root}=taskCandidate(f,{sourceRoot:null});
+  const receipt=f.store.send(f.config.chatId,root,'prior delivered question');
+  f.store.run("UPDATE outbox SET state='sent',remote=? WHERE id=?",'om_source',receipt);
+  await f.service.flush();await f.service.flush();
+  assert.equal(f.sent.length,1);assert.equal(f.store.one('SELECT state FROM outbox WHERE id=?',f.out).state,'sent');
 });
