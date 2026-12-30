@@ -142,6 +142,17 @@ async function main(){
     }finally{s.close();}return;
   }
   if(cmd==='topic'){
+    if(args[0]==='reassign-result'){
+      const value=await stdin();
+      if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).sort().join(',')!=='message,targetTask')
+        throw Error('请提供来源消息和目标任务');
+      const c=readConfig(),{Feishu}=await import('./lib/feishu.mjs');
+      const {reassignByOwner}=await import('./lib/reassignment-entry.mjs');
+      const requestId=`local-${value.message}-${value.targetTask}`;
+      console.log(JSON.stringify(await reassignByOwner({root:home(),config:c,transport:new Feishu(c),
+        message:value.message,targetTask:value.targetTask,requestId})));
+      return;
+    }
     const {config:c,store:s}=groupCommand(readConfig());
     try{
       const {Conversations}=await import('./lib/conversations.mjs'),topics=new Conversations(s,c);
@@ -176,6 +187,6 @@ async function main(){
     process.on('SIGINT',stop);process.on('SIGTERM',stop);process.on('exit',unlock);
     console.log('协作调度已启动；长连接与历史补收独立运行，连接状态以实际回执为准。');return;
   }
-  console.log('Agent Collab alpha\nsetup · 本机配置向导\ndoctor · 检查环境\ninstall-service · macOS 后台自启动\nstart · 前台运行\ntopic start/reply/status/members · 本机主动协作\ntask new/list · 旧版任务\nconsult open/revise/status · 供受管 Agent 使用');
+  console.log('Agent Collab alpha\nsetup · 本机配置向导\ndoctor · 检查环境\ninstall-service · macOS 后台自启动\nstart · 前台运行\ntopic start/reply/status/members/reassign-result · 本机主动协作\ntask new/list · 旧版任务\nconsult open/revise/status · 供受管 Agent 使用');
 }
 main().catch(e=>{console.error(e.message);process.exitCode=1;});
